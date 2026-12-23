@@ -1,0 +1,12 @@
+coverage:
+  status:
+    project:
+      default:
+        target: auto
+        # do not fail for a small decrease, which occurs just by adding code
+        threshold: 1%
+    patch:
+      default:
+        target: auto
+        # new code may contain error paths that the tests cannot reach
+        informational: true
