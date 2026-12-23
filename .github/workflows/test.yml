@@ -5,27 +5,74 @@ on:
     paths-ignore:
       - '**.md'
       - 'LICENSE'
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+
+permissions:
+  contents: read
 
 jobs:
+  head-checks:
+    name: Check existing head CI
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      workflow_state: ${{ steps.head.outputs.workflow_state }}
+    steps:
+    -
+      name: Inspect existing push CI
+      if: github.event_name == 'pull_request'
+      id: head
+      uses: mah0x211/head-checks-status@v1
+
+  luacheck:
+    needs: head-checks
+    if: >-
+      github.event_name == 'push' ||
+      !contains(
+        fromJSON('["success", "queued", "in_progress"]'),
+        needs.head-checks.outputs.workflow_state
+      )
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/mah0x211/lua-ci:latest
+    steps:
+    -
+      name: Checkout
+      uses: actions/checkout@v4
+    -
+      name: Install Tools
+      run: luarocks install luacheck
+    -
+      name: Run luacheck
+      run: |
+        luacheck .
+
   test:
+    needs: luacheck
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/mah0x211/lua-ci:latest
     strategy:
+      fail-fast: false
       matrix:
         lua-version:
           - "5.1.:latest"
           - "5.2.:latest"
           - "5.3.:latest"
           - "5.4.:latest"
+          - "5.5.:latest"
           - "lj-v2.1:latest"
-
     steps:
     -
       name: Checkout
-      uses: actions/checkout@v2
-      with:
-        submodules: 'true'
+      uses: actions/checkout@v4
     -
       name: Switch Lua Version
       run: |
@@ -51,8 +98,9 @@ jobs:
         sh ./covgen.sh
     -
       name: Upload C coverage to Codecov
-      uses: codecov/codecov-action@v3
+      uses: codecov/codecov-action@v5
       with:
-        token: ${{ secrets.CODECOV_TOKEN }}
+        use_oidc: true
+        disable_search: true
         files: ./coverage/lcov.info
         flags: unittests
