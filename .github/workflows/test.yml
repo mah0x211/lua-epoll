@@ -93,6 +93,11 @@ jobs:
       run: |
         testcase ./test/
     -
+      name: Run Test without epoll_pwait2
+      run: |
+        cc -shared -fPIC -o /tmp/no_pwait2.so test/no_pwait2.c
+        LD_PRELOAD=/tmp/no_pwait2.so testcase ./test/
+    -
       name: Generate coverage reports
       run: |
         sh ./covgen.sh

@@ -18,6 +18,7 @@ for header, funcs in pairs({
         'epoll_create1',
         'epoll_wait',
         'epoll_pwait',
+        'epoll_pwait2',
     },
     ['sys/signalfd.h'] = {
         'signalfd',
