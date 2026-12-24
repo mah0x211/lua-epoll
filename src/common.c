@@ -28,9 +28,9 @@ static inline void event_closefd(poll_event_t *ev)
     case EVFILT_READ:
     case EVFILT_WRITE:
         // close duplicated fd
-        if (ev->reg_evt.data.fd != ev->ident) {
-            close(ev->reg_evt.data.fd);
-            ev->reg_evt.data.fd = -1;
+        if (EVENTFD(ev->reg_evt.data) != ev->ident) {
+            close(EVENTFD(ev->reg_evt.data));
+            ev->reg_evt.data.u64 = (uint32_t)-1;
         }
         break;
 
@@ -38,8 +38,8 @@ static inline void event_closefd(poll_event_t *ev)
     case EVFILT_TIMER:
     case EVFILT_TRIGGER:
         // close signalfd, timerfd, or eventfd
-        close(ev->reg_evt.data.fd);
-        ev->reg_evt.data.fd = -1;
+        close(EVENTFD(ev->reg_evt.data));
+        ev->reg_evt.data.u64 = (uint32_t)-1;
         break;
     }
 }
@@ -190,21 +190,28 @@ poll_event_t *poll_evset_get(lua_State *L, poll_t *p, event_t *evt)
 {
     // get poll_event_t at the ident index
     pushref(L, p->ref_evset);
-    lua_rawgeti(L, -1, evt->data.fd);
+    lua_rawgeti(L, -1, EVENTFD(evt->data));
     if (lua_isnil(L, -1)) {
+        lua_pop(L, 2);
+        return NULL;
+    }
+
+    poll_event_t *ev = lua_touserdata(L, -1);
+    if (ev->reg_evt.data.u64 != evt->data.u64) {
+        // evt belongs to a previous registration of the same fd number
         lua_pop(L, 2);
         return NULL;
     }
     // remove event set table
     lua_replace(L, -2);
-    return lua_touserdata(L, -1);
+    return ev;
 }
 
 static int evset_add(lua_State *L, poll_event_t *ev, int poll_event_idx)
 {
     // check if event fd is already registered
     pushref(L, ev->p->ref_evset);
-    lua_rawgeti(L, -1, ev->reg_evt.data.fd);
+    lua_rawgeti(L, -1, EVENTFD(ev->reg_evt.data));
     if (!lua_isnil(L, -1)) {
         lua_pop(L, 2);
         return POLL_EALREADY;
@@ -213,7 +220,7 @@ static int evset_add(lua_State *L, poll_event_t *ev, int poll_event_idx)
 
     // set poll_event_t at the fd index
     lua_pushvalue(L, poll_event_idx);
-    lua_rawseti(L, -2, ev->reg_evt.data.fd);
+    lua_rawseti(L, -2, EVENTFD(ev->reg_evt.data));
     // increment registered event counter
     ev->p->nreg++;
     lua_pop(L, 1);
@@ -235,8 +242,11 @@ int poll_watch_event(lua_State *L, poll_event_t *ev, int poll_event_idx)
                           __LINE__);
     }
 
-    // register event
-    if (epoll_ctl(ev->p->fd, EPOLL_CTL_ADD, ev->reg_evt.data.fd,
+    // register event with a new identifier, because the events of the previous
+    // registrations of the same fd number may still remain in the event list
+    ev->p->regid += REGID_INCR;
+    ev->reg_evt.data.u64 = ev->p->regid + (uint32_t)EVENTFD(ev->reg_evt.data);
+    if (epoll_ctl(ev->p->fd, EPOLL_CTL_ADD, EVENTFD(ev->reg_evt.data),
                   &ev->reg_evt) == -1) {
         poll_evset_del(L, ev);
         return POLL_ERROR;
@@ -250,11 +260,11 @@ void poll_evset_del(lua_State *L, poll_event_t *ev)
 {
     // delete poll_event_t at the ident index
     pushref(L, ev->p->ref_evset);
-    lua_rawgeti(L, -1, ev->reg_evt.data.fd);
+    lua_rawgeti(L, -1, EVENTFD(ev->reg_evt.data));
     if (!lua_isnil(L, -1)) {
         lua_pop(L, 1);
         lua_pushnil(L);
-        lua_rawseti(L, -2, ev->reg_evt.data.fd);
+        lua_rawseti(L, -2, EVENTFD(ev->reg_evt.data));
         ev->p->nreg--;
         // unset flag
         evset_unsetflag(L, ev);
@@ -272,13 +282,14 @@ int poll_unwatch_event(lua_State *L, poll_event_t *ev)
     }
 
     // unregister event
-    if (epoll_ctl(ev->p->fd, EPOLL_CTL_DEL, ev->reg_evt.data.fd, NULL) == -1) {
+    if (epoll_ctl(ev->p->fd, EPOLL_CTL_DEL, EVENTFD(ev->reg_evt.data), NULL) ==
+        -1) {
         switch (errno) {
-        case EBADF:  // p->fd or data.fd is not a valid fd
-        case ENOENT: // data.fd is not registered with this epoll instance
+        case EBADF:  // p->fd or the event fd is not a valid fd
+        case ENOENT: // the event fd is not registered with this epoll instance
             break;
 
-        case EPERM:  // data.fd is not supported by epoll
+        case EPERM:  // the event fd is not supported by epoll
         case EINVAL: // p->fd is not an epoll fd
             // NOTE: probably, these errors are caused by bad implementation
             errnum = errno;

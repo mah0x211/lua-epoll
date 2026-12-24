@@ -1,4 +1,5 @@
 local testcase = require('testcase')
+local nanotime = require('testcase.timer').nanotime
 local epoll = require('epoll')
 local errno = require('errno')
 
@@ -80,6 +81,25 @@ function testcase.watch_unwatch()
     assert.is_true(ok)
     assert.is_nil(err)
     assert.is_nil(errnum)
+end
+
+function testcase.unconsumed_event_is_not_delivered_to_new_timer()
+    local ep = assert(epoll.new())
+    local ev = ep:new_event()
+    assert(ev:as_timer(1, 0.01))
+    assert.equal(assert(ep:wait()), 1)
+
+    -- test that consume does not block until the new timer expires
+    assert(ev:revert())
+    local newev = ep:new_event()
+    assert(newev:as_timer(2, 0.2))
+    local t = nanotime()
+    assert.is_nil(ep:consume())
+    assert.less(nanotime() - t, 0.1)
+
+    -- test that the new timer expires
+    assert.equal(assert(ep:wait()), 1)
+    assert.equal(ep:consume(), newev)
 end
 
 function testcase.is_enabled()

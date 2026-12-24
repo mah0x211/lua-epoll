@@ -170,7 +170,7 @@ int poll_timer_new(lua_State *L)
     ev->ident  = ident;
     ev->filter = EVFILT_TIMER;
     ev->reg_evt.events |= EPOLLIN;
-    ev->reg_evt.data.fd = fd;
+    ev->reg_evt.data.u64 = fd;
     if (poll_watch_event(L, ev, 1) != POLL_OK) {
         close(fd);
         lua_pushnil(L);

@@ -79,6 +79,11 @@ static inline void pushref(lua_State *L, int ref)
 
 typedef struct epoll_event event_t;
 
+// data.u64 holds the registration identifier in the upper 32 bits and the fd in
+// the lower 32 bits
+#define REGID_INCR    ((uint64_t)1 << 32)
+#define EVENTFD(data) ((int)((data).u64 & UINT32_MAX))
+
 typedef struct {
     int fd;
     int ref_evset;
@@ -92,6 +97,7 @@ typedef struct {
     int nevt;
     int cur;
     int evsize;
+    uint64_t regid; // identifier of the last registration (upper 32 bits)
     event_t *evlist;
 } poll_t;
 

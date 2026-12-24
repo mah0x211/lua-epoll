@@ -236,6 +236,94 @@ function testcase.eof_event_will_be_disabled_in_consume()
     assert.is_nil(ev)
 end
 
+-- replace the Reader with a new socket that has the same descriptor number
+local function reopen_reader()
+    local fd = Reader:fd()
+    Reader:close()
+    Writer:close()
+    Reader, Writer = assert(socketpair())
+    if Writer:fd() == fd then
+        Reader, Writer = Writer, Reader
+    end
+    assert.equal(Reader:fd(), fd)
+end
+
+function testcase.unconsumed_event_is_not_delivered_to_new_event()
+    local ep = assert(epoll.new())
+    local ev = ep:new_event()
+    assert(ev:as_read(Reader:fd(), 'old'))
+    Writer:close()
+    assert.equal(assert(ep:wait()), 1)
+
+    -- test that the eof of the closed socket does not disable the new event
+    assert(ev:revert())
+    reopen_reader()
+    local newev = ep:new_event()
+    assert(newev:as_read(Reader:fd(), 'new'))
+    assert.is_nil(ep:consume())
+    assert.is_true(newev:is_enabled())
+
+    -- test that the new event occurs
+    assert(Writer:write('test'))
+    assert.equal(assert(ep:wait()), 1)
+    local oev, udata, disabled = ep:consume()
+    assert.equal(oev, newev)
+    assert.equal(udata, 'new')
+    assert.is_nil(disabled)
+end
+
+function testcase.unconsumed_event_is_not_delivered_to_reused_event()
+    local ep = assert(epoll.new())
+    local ev = ep:new_event()
+    assert(ev:as_read(Reader:fd(), 'old'))
+    Writer:close()
+    assert.equal(assert(ep:wait()), 1)
+
+    -- test that the eof of the closed socket does not disable the same event
+    -- instance registered for the new socket
+    assert(ev:revert())
+    reopen_reader()
+    assert(ev:as_read(Reader:fd(), 'new'))
+    assert.is_nil(ep:consume())
+    assert.is_true(ev:is_enabled())
+end
+
+function testcase.unconsumed_event_does_not_disable_new_event_in_wait()
+    local ep = assert(epoll.new())
+    local ev = ep:new_event()
+    assert(ev:as_read(Reader:fd()))
+    assert(Writer:write('test'))
+    assert.equal(assert(ep:wait()), 1)
+
+    -- test that the oneshot event is not disabled when the wait method discards
+    -- the unconsumed event
+    assert(ev:revert())
+    reopen_reader()
+    local newev = ep:new_event()
+    assert(newev:as_oneshot())
+    assert(newev:as_read(Reader:fd()))
+    assert.equal(assert(ep:wait(0)), 0)
+    assert.is_true(newev:is_enabled())
+end
+
+function testcase.unconsumed_event_is_discarded_by_unwatch()
+    local ep = assert(epoll.new())
+    local ev = ep:new_event()
+    assert(ev:as_edge())
+    assert(ev:as_read(Reader:fd()))
+    assert(Writer:write('test'))
+    assert.equal(assert(ep:wait()), 1)
+
+    -- test that the event retrieved before unwatch is discarded
+    assert(ev:unwatch())
+    assert(ev:watch())
+    assert.is_nil(ep:consume())
+
+    -- test that the event occurs again because it is still readable
+    assert.equal(assert(ep:wait()), 1)
+    assert.equal(ep:consume(), ev)
+end
+
 function testcase.oneshot_event_will_be_disabled_in_consume()
     local ep = assert(epoll.new())
     assert(Writer:write('test'))

@@ -57,7 +57,7 @@ static int check_event_status(lua_State *L, poll_event_t *ev)
         /* fall through */
     case EVFILT_TIMER:
     case EVFILT_TRIGGER:
-        if (read(ev->reg_evt.data.fd, (void *)&data, size) == -1) {
+        if (read(EVENTFD(ev->reg_evt.data), (void *)&data, size) == -1) {
             return POLL_ERROR;
         }
         break;
