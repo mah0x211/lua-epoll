@@ -132,7 +132,7 @@ int poll_signal_new(lua_State *L)
         return 3;
     }
 
-    if (poll_evset_getflag(L, ev->p->ref_evset_signal, signo)) {
+    if (poll_is_owned(L, ev->p, EVFILT_SIGNAL, signo)) {
         // already registered
         errno = EEXIST;
         lua_pushnil(L);
@@ -153,11 +153,7 @@ int poll_signal_new(lua_State *L)
         return 3;
     }
 
-    ev->ident  = signo;
-    ev->filter = EVFILT_SIGNAL;
-    ev->reg_evt.events |= EPOLLIN;
-    ev->reg_evt.data.u64 = fd;
-    if (poll_watch_event(L, ev, 1) != POLL_OK) {
+    if (poll_register_event(L, ev, EVFILT_SIGNAL, signo, fd) != POLL_OK) {
         close(fd);
         lua_pushnil(L);
         lua_pushstring(L, strerror(errno));

@@ -121,14 +121,14 @@ int poll_write_new(lua_State *L)
     int fd           = luaL_checkinteger(L, 2);
     int dupfd        = fd;
 
-    if (poll_evset_getflag(L, ev->p->ref_evset_write, fd)) {
+    if (poll_is_owned(L, ev->p, EVFILT_WRITE, fd)) {
         // already registered
         errno = EEXIST;
         lua_pushnil(L);
         lua_pushstring(L, strerror(errno));
         lua_pushinteger(L, errno);
         return 3;
-    } else if (poll_evset_getflag(L, ev->p->ref_evset_read, fd)) {
+    } else if (poll_is_owned(L, ev->p, EVFILT_READ, fd)) {
         // NOTE: epoll does not support to watch both read and write events on
         // the same fd. so, duplicate fd.
         dupfd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
@@ -141,11 +141,7 @@ int poll_write_new(lua_State *L)
         }
     }
 
-    ev->ident  = fd;
-    ev->filter = EVFILT_WRITE;
-    ev->reg_evt.events |= EPOLLOUT;
-    ev->reg_evt.data.u64 = dupfd;
-    if (poll_watch_event(L, ev, 1) != POLL_OK) {
+    if (poll_register_event(L, ev, EVFILT_WRITE, fd, dupfd) != POLL_OK) {
         if (dupfd != fd) {
             close(dupfd);
         }

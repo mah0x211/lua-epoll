@@ -311,13 +311,13 @@ static int gc_lua(lua_State *L)
     poll_t *p = lua_touserdata(L, 1);
 
     close(p->fd);
-    unref(L, p->ref_evset);
-    unref(L, p->ref_evset_read);
-    unref(L, p->ref_evset_write);
-    unref(L, p->ref_evset_signal);
-    unref(L, p->ref_evset_timer);
-    unref(L, p->ref_evset_trigger);
-    unref(L, p->ref_evlist);
+    p->ref_evset         = unref(L, p->ref_evset);
+    p->ref_evset_read    = unref(L, p->ref_evset_read);
+    p->ref_evset_write   = unref(L, p->ref_evset_write);
+    p->ref_evset_signal  = unref(L, p->ref_evset_signal);
+    p->ref_evset_timer   = unref(L, p->ref_evset_timer);
+    p->ref_evset_trigger = unref(L, p->ref_evset_trigger);
+    p->ref_evlist        = unref(L, p->ref_evlist);
 
     return 0;
 }

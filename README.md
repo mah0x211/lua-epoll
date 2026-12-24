@@ -112,8 +112,9 @@ consume the occurred event.
 **NOTE:** 
 
 - if error occurred, the `udata` will be treated as the error message, and the `disabled` will be treated as error number.
-- if it is a one-shot event, the event is automatically unregistered and `disabled` is set to `true`.
-- if the event flag is set to `EPOLLHUP`, `EPOLLRDHUP` or `EPOLLERR`, the `disabled` and `eof` will be set to `true`.
+- if it is a one-shot event, the event is automatically unwatched and `disabled` is set to `true`.
+- if the event flag is set to `EPOLLHUP`, `EPOLLRDHUP` or `EPOLLERR`, the event is automatically unwatched, and the `disabled` and `eof` will be set to `true`.
+- the automatically unwatched event still owns its identifier. call `ev:watch()` to watch it again, or `ev:revert()` to release the identifier.
 
 **Returns**
 
@@ -159,6 +160,14 @@ end
 - Signal event: it watches the signal until it becomes occurred.
 - Timer event: it watches the timer until it becomes expired.
 - Trigger event: it fires a user-controlled wakeup on demand.
+
+**NOTE:** a registered event owns the pair of its type and identifier in the epoll instance until it is reverted with the `ev:revert()` method, even while it is not watched. if the pair is owned by another event, the registration fails with `EEXIST`. an event that is garbage collected without being reverted also releases the pair.
+
+- `epoll.read`: file descriptor used as the identifier.
+- `epoll.write`: file descriptor used as the identifier.
+- `epoll.signal`: signal number used as the identifier.
+- `epoll.timer`: timer identifier used as the identifier.
+- `epoll.trigger`: eventfd file descriptor used as the identifier.
 
 
 ## ok, err, errno = ev:renew( [ep] )
@@ -233,7 +242,7 @@ return `true` if the event type is one-shot event.
 
 change the event type to one-shot event.
 
-**NOTE:** the one-shot event is a event that is automatically removed after the event is activated.
+**NOTE:** the one-shot event is a event that is automatically unwatched after the event is activated.
 
 **Returns**
 
@@ -523,6 +532,8 @@ return the event type.
 
 rewatch the event. if the `ep` is specified then it rewatch the event with the specified epoll instance.
 
+**NOTE:** if the pair of the type and identifier is owned by another event in the specified epoll instance, it returns `false` with `EEXIST` and the event remains in the current epoll instance.
+
 **Parameters**
 
 - `ep:epoll`: `epoll` instance.
@@ -538,6 +549,8 @@ rewatch the event. if the `ep` is specified then it rewatch the event with the s
 
 revert the event to the `epoll.event` instance. if the event is enabled then it disable the event.
 
+**NOTE:** the pair of the type and identifier is released, so that it can be registered with another event.
+
 **Returns**
 
 - `ev:epoll.event?`: `epoll.event` instance that is reverted the meta-table of the `ev`, or `nil` if error occurred.
@@ -549,13 +562,7 @@ revert the event to the `epoll.event` instance. if the event is enabled then it 
 
 watch the event.
 
-**NOTE:** the event is managed by its type and a unique identifier pair. If this pair has already been watched, then the method will return `false`.
-
-- `epoll.read`: file descriptor used as the identifier.
-- `epoll.write`: file descriptor used as the identifier.
-- `epoll.signal`: signal number used as the identifier.
-- `epoll.timer`: timer identifier used as the identifier.
-- `epoll.trigger`: eventfd file descriptor used as the identifier.
+**NOTE:** if the event is already watched, then the method will return `false`.
 
 **Returns**
 
@@ -568,7 +575,7 @@ watch the event.
 
 unwatch the event.
 
-**NOTE:** if the event is enabled then it disable the event.
+**NOTE:** if the event is enabled then it disable the event. the event still owns the pair of its type and identifier, so it can be watched again with the `ev:watch()` method. use the `ev:revert()` method to release the pair.
 
 **Returns**
 

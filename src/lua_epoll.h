@@ -106,6 +106,7 @@ typedef struct {
     int ref_poll;
     int ref_udata;
     int enabled;
+    int owned; // owns the pair of filter and ident in the poll instance
     int ident;
     int filter;
     event_t reg_evt; // registered event
@@ -138,7 +139,7 @@ int poll_event_tostring_lua(lua_State *L, const char *tname);
 int poll_event_renew_lua(lua_State *L, const char *tname);
 int poll_event_revert_lua(lua_State *L, const char *tname);
 
-int poll_evset_getflag(lua_State *L, int ref_filter_evset, int ident);
+int poll_is_owned(lua_State *L, poll_t *p, int filter, int ident);
 poll_event_t *poll_evset_get(lua_State *L, poll_t *p, event_t *evt);
 void poll_evset_del(lua_State *L, poll_event_t *ev);
 
@@ -148,6 +149,8 @@ void poll_evset_del(lua_State *L, poll_event_t *ev);
 
 int poll_watch_event(lua_State *L, poll_event_t *ev, int poll_event_idx);
 int poll_unwatch_event(lua_State *L, poll_event_t *ev);
+int poll_register_event(lua_State *L, poll_event_t *ev, int filter, int ident,
+                        int fd);
 
 int poll_event_watch_lua(lua_State *L, const char *tname);
 int poll_event_unwatch_lua(lua_State *L, const char *tname);

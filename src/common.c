@@ -44,9 +44,62 @@ static inline void event_closefd(poll_event_t *ev)
     }
 }
 
+static int get_ref_owned(poll_t *p, int filter)
+{
+    switch (filter) {
+    case EVFILT_READ:
+        return p->ref_evset_read;
+    case EVFILT_WRITE:
+        return p->ref_evset_write;
+    case EVFILT_SIGNAL:
+        return p->ref_evset_signal;
+    case EVFILT_TIMER:
+        return p->ref_evset_timer;
+    case EVFILT_TRIGGER:
+        return p->ref_evset_trigger;
+    default:
+        return LUA_NOREF;
+    }
+}
+
+int poll_is_owned(lua_State *L, poll_t *p, int filter, int ident)
+{
+    pushref(L, get_ref_owned(p, filter));
+    lua_rawgeti(L, -1, ident);
+    int owned = !lua_isnil(L, -1);
+    lua_pop(L, 2);
+    return owned;
+}
+
+// the event owns the pair of its type and identifier from the registration
+// until it is reverted or collected, even while it is not watched
+static void own_ident(lua_State *L, poll_event_t *ev)
+{
+    pushref(L, get_ref_owned(ev->p, ev->filter));
+    lua_pushboolean(L, 1);
+    lua_rawseti(L, -2, ev->ident);
+    lua_pop(L, 1);
+    ev->owned = 1;
+}
+
+static void disown_ident(lua_State *L, poll_event_t *ev)
+{
+    int ref = get_ref_owned(ev->p, ev->filter);
+
+    // NOTE: the poll instance may be finalized first when the state is closed
+    if (ev->owned && ref != LUA_NOREF) {
+        pushref(L, ref);
+        lua_pushnil(L);
+        lua_rawseti(L, -2, ev->ident);
+        lua_pop(L, 1);
+    }
+    ev->owned = 0;
+}
+
 int poll_event_gc_lua(lua_State *L)
 {
     poll_event_t *ev = lua_touserdata(L, 1);
+    disown_ident(L, ev);
     unref(L, ev->ref_poll);
     unref(L, ev->ref_udata);
     event_closefd(ev);
@@ -60,29 +113,69 @@ int poll_event_tostring_lua(lua_State *L, const char *tname)
     return 1;
 }
 
+static int renew_error(lua_State *L)
+{
+    lua_pushboolean(L, 0);
+    lua_pushstring(L, strerror(errno));
+    lua_pushinteger(L, errno);
+    return 3;
+}
+
 int poll_event_renew_lua(lua_State *L, const char *tname)
 {
     poll_event_t *ev = luaL_checkudata(L, 1, tname);
     poll_t *p        = ev->p;
+    int dupfd        = -1;
 
     if (lua_gettop(L) > 1) {
         p = luaL_checkudata(L, 2, POLL_MT);
     }
 
+    // confirm that the new poll instance accepts the event before unwatching it
+    if (ev->p != p && ev->owned) {
+        int fd = EVENTFD(ev->reg_evt.data);
+
+        if (poll_is_owned(L, p, ev->filter, ev->ident)) {
+            errno = EEXIST;
+            return renew_error(L);
+        } else if (fd == ev->ident &&
+                   ((ev->filter == EVFILT_READ &&
+                     poll_is_owned(L, p, EVFILT_WRITE, ev->ident)) ||
+                    (ev->filter == EVFILT_WRITE &&
+                     poll_is_owned(L, p, EVFILT_READ, ev->ident)))) {
+            // the opposite event may use the same fd
+            dupfd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+            if (dupfd == -1) {
+                return renew_error(L);
+            }
+        }
+    }
+
     int rc = poll_unwatch_event(L, ev);
     if (rc == POLL_ERROR) {
-        lua_pushboolean(L, 0);
-        lua_pushstring(L, strerror(errno));
-        lua_pushinteger(L, errno);
-        return 3;
+        int err = errno;
+        if (dupfd != -1) {
+            close(dupfd);
+        }
+        errno = err;
+        return renew_error(L);
     }
 
     // replace poll instance
     if (ev->p != p) {
+        int owned = ev->owned;
+
+        disown_ident(L, ev);
         ev->p        = p;
         ev->ref_poll = unref(L, ev->ref_poll);
         lua_settop(L, 2);
         ev->ref_poll = getref(L);
+        if (dupfd != -1) {
+            ev->reg_evt.data.u64 = dupfd;
+        }
+        if (owned) {
+            own_ident(L, ev);
+        }
     }
 
     // watch event again in new poll instance
@@ -106,6 +199,7 @@ int poll_event_revert_lua(lua_State *L, const char *tname)
         return 3;
     }
 
+    disown_ident(L, ev);
     event_closefd(ev);
     ev->filter    = 0;
     ev->reg_evt   = (event_t){0};
@@ -116,74 +210,6 @@ int poll_event_revert_lua(lua_State *L, const char *tname)
     lua_setmetatable(L, -2);
     lua_settop(L, 1);
     return 1;
-}
-
-int poll_evset_getflag(lua_State *L, int ref_filter_evset, int ident)
-{
-    pushref(L, ref_filter_evset);
-    lua_rawgeti(L, -1, ident);
-    if (!lua_isnil(L, -1)) {
-        lua_pop(L, 2);
-        return 1;
-    }
-    lua_pop(L, 2);
-    return 0;
-}
-
-static void evset_setflag(lua_State *L, poll_event_t *ev)
-{
-    int ref_evset = LUA_NOREF;
-
-    switch (ev->filter) {
-    case EVFILT_READ:
-        ref_evset = ev->p->ref_evset_read;
-        break;
-    case EVFILT_WRITE:
-        ref_evset = ev->p->ref_evset_write;
-        break;
-    case EVFILT_SIGNAL:
-        ref_evset = ev->p->ref_evset_signal;
-        break;
-    case EVFILT_TIMER:
-        ref_evset = ev->p->ref_evset_timer;
-        break;
-    case EVFILT_TRIGGER:
-        ref_evset = ev->p->ref_evset_trigger;
-        break;
-    }
-
-    pushref(L, ref_evset);
-    lua_pushboolean(L, 1);
-    lua_rawseti(L, -2, ev->ident);
-    lua_pop(L, 1);
-}
-
-static void evset_unsetflag(lua_State *L, poll_event_t *ev)
-{
-    int ref_evset = LUA_NOREF;
-
-    switch (ev->filter) {
-    case EVFILT_READ:
-        ref_evset = ev->p->ref_evset_read;
-        break;
-    case EVFILT_WRITE:
-        ref_evset = ev->p->ref_evset_write;
-        break;
-    case EVFILT_SIGNAL:
-        ref_evset = ev->p->ref_evset_signal;
-        break;
-    case EVFILT_TIMER:
-        ref_evset = ev->p->ref_evset_timer;
-        break;
-    case EVFILT_TRIGGER:
-        ref_evset = ev->p->ref_evset_trigger;
-        break;
-    }
-
-    pushref(L, ref_evset);
-    lua_pushnil(L);
-    lua_rawseti(L, -2, ev->ident);
-    lua_pop(L, 1);
 }
 
 poll_event_t *poll_evset_get(lua_State *L, poll_t *p, event_t *evt)
@@ -225,9 +251,6 @@ static int evset_add(lua_State *L, poll_event_t *ev, int poll_event_idx)
     ev->p->nreg++;
     lua_pop(L, 1);
 
-    // set flag to prevent double registration
-    evset_setflag(L, ev);
-
     return POLL_OK;
 }
 
@@ -256,6 +279,27 @@ int poll_watch_event(lua_State *L, poll_event_t *ev, int poll_event_idx)
     return POLL_OK;
 }
 
+int poll_register_event(lua_State *L, poll_event_t *ev, int filter, int ident,
+                        int fd)
+{
+    event_t reg_evt = ev->reg_evt;
+
+    ev->ident  = ident;
+    ev->filter = filter;
+    ev->reg_evt.events |= (filter == EVFILT_WRITE) ? EPOLLOUT : EPOLLIN;
+    ev->reg_evt.data.u64 = fd;
+    if (poll_watch_event(L, ev, 1) != POLL_OK) {
+        // restore to the unregistered state
+        ev->ident   = 0;
+        ev->filter  = 0;
+        ev->reg_evt = reg_evt;
+        return POLL_ERROR;
+    }
+    own_ident(L, ev);
+
+    return POLL_OK;
+}
+
 void poll_evset_del(lua_State *L, poll_event_t *ev)
 {
     // delete poll_event_t at the ident index
@@ -266,8 +310,6 @@ void poll_evset_del(lua_State *L, poll_event_t *ev)
         lua_pushnil(L);
         lua_rawseti(L, -2, EVENTFD(ev->reg_evt.data));
         ev->p->nreg--;
-        // unset flag
-        evset_unsetflag(L, ev);
     }
     lua_pop(L, 1);
 }
