@@ -144,7 +144,7 @@ int poll_raed_new(lua_State *L)
     ev->ident  = fd;
     ev->filter = EVFILT_READ;
     ev->reg_evt.events |= EPOLLIN;
-    ev->reg_evt.data.fd = dupfd;
+    ev->reg_evt.data.u64 = dupfd;
     if (poll_watch_event(L, ev, 1) != POLL_OK) {
         if (dupfd != fd) {
             close(dupfd);
