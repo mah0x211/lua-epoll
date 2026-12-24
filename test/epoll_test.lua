@@ -2,6 +2,7 @@ local testcase = require('testcase')
 local socketpair = require('testcase.socketpair')
 local nanotime = require('testcase.timer').nanotime
 local epoll = require('epoll')
+local EEXIST = require('errno').EEXIST.code
 -- true if test/no_pwait2.c is preloaded
 local NO_PWAIT2 = (os.getenv('LD_PRELOAD') or ''):find('no_pwait2', 1, true) ~=
                       nil
@@ -358,12 +359,14 @@ function testcase.oneshot_event_will_be_disabled_in_consume()
     assert.equal(#ep, 0)
     assert.equal(assert(ep:wait(0.01)), 0)
 
-    -- test that fd will be deleted from epoll after event occurred
-    ev = ep:new_event()
-    ev:as_oneshot()
-    assert(ev:as_read(Reader:fd(), {
-        'context',
-    }))
+    -- test that fd cannot be registered with a new event until the disabled
+    -- event is reverted
+    local newev = ep:new_event()
+    local ok, _, errnum = newev:as_read(Reader:fd())
+    assert.is_nil(ok)
+    assert.equal(errnum, EEXIST)
+    assert(ev:revert())
+    assert(newev:as_read(Reader:fd()))
 end
 
 function testcase.edge_triggered_event_will_not_repeat()

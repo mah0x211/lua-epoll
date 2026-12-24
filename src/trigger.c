@@ -44,18 +44,11 @@ int poll_trigger_new(lua_State *L)
         return 3;
     }
 
-    ev->ident            = efd;
-    ev->filter           = EVFILT_TRIGGER;
-    ev->reg_evt.events   = EPOLLIN;
-    ev->reg_evt.data.u64 = efd;
-    if (poll_watch_event(L, ev, 1) != POLL_OK) {
+    ev->reg_evt.events = 0;
+    if (poll_register_event(L, ev, EVFILT_TRIGGER, efd, efd) != POLL_OK) {
         int err = errno;
         close(efd);
-        ev->ident            = 0;
-        ev->filter           = 0;
-        ev->reg_evt.events   = 0;
-        ev->reg_evt.data.u64 = 0;
-        errno                = err;
+        errno = err;
         lua_pushnil(L);
         lua_pushstring(L, strerror(errno));
         lua_pushinteger(L, errno);
