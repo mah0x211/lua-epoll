@@ -75,6 +75,8 @@ create a new `epoll.event` instance.
 
 wait for events. it consumes all remaining events before waiting for new events.
 
+**NOTE:** if the `epoll_pwait2` function is not available (it requires Linux 5.11 or later and glibc 2.35 or later), the timeout is in milliseconds and its fraction is truncated. in this case, a timeout of less than 1 millisecond does not wait at all, so if you wait repeatedly until a deadline, adjust the remaining time to at least `0.001`.
+
 **Parameters**
 
 - `sec:number`: timeout in seconds. if the value is `nil` or `<0` then it waits forever.

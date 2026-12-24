@@ -23,6 +23,7 @@
 #include "lua_epoll.h"
 #include <limits.h>
 #include <sys/signalfd.h>
+#include <time.h>
 
 static int check_event_status(lua_State *L, poll_event_t *ev)
 {
@@ -146,14 +147,51 @@ static int cleanup_unconsumed_events(lua_State *L, poll_t *p)
     return POLL_OK;
 }
 
+#if HAVE_EPOLL_PWAIT2
+static int USE_PWAIT2 = 0;
+
+static void check_pwait2(void)
+{
+    struct epoll_event evt = {0};
+    struct timespec ts     = {0};
+
+    // the running kernel may be older than the one of the build environment.
+    // the invalid descriptor always causes an error, and it is ENOSYS only if
+    // the kernel does not support epoll_pwait2.
+    USE_PWAIT2 = epoll_pwait2(-1, &evt, 1, &ts, NULL) != -1 || errno != ENOSYS;
+}
+#endif
+
+static int wait_events(poll_t *p, lua_Number sec)
+{
+#if HAVE_EPOLL_PWAIT2
+    if (USE_PWAIT2) {
+        struct timespec ts = {0};
+
+        if (sec >= INT_MAX) {
+            ts.tv_sec = INT_MAX;
+        } else if (sec > 0) {
+            ts.tv_sec  = (time_t)sec;
+            ts.tv_nsec = (long)((sec - (lua_Number)ts.tv_sec) * 1000000000);
+        }
+
+        return epoll_pwait2(p->fd, p->evlist, p->nreg, (sec < 0) ? NULL : &ts,
+                            NULL);
+    }
+#endif
+
+    // NOTE: epoll_wait cannot wait for a fraction of a millisecond
+    int msec = (sec < 0)                             ? -1 :
+               (sec >= (lua_Number)(INT_MAX / 1000)) ? INT_MAX :
+                                                       (int)(sec * 1000);
+    return epoll_wait(p->fd, p->evlist, p->nreg, msec);
+}
+
 static int wait_lua(lua_State *L)
 {
     poll_t *p      = luaL_checkudata(L, 1, POLL_MT);
     // default timeout: -1(never timeout)
     lua_Number sec = luaL_optnumber(L, 2, -1);
-    int msec       = (sec < 0)                             ? -1 :
-                     (sec >= (lua_Number)(INT_MAX / 1000)) ? INT_MAX :
-                                                             (int)(sec * 1000);
 
     // cleanup current events
     if (cleanup_unconsumed_events(L, p) == POLL_ERROR) {
@@ -177,14 +215,7 @@ static int wait_lua(lua_State *L)
         p->evsize     = p->nreg;
     }
 
-    int nevt = 0;
-    if (msec < 0) {
-        // wait event forever
-        nevt = epoll_wait(p->fd, p->evlist, p->nreg, -1);
-    } else {
-        // wait event until timeout occurs
-        nevt = epoll_wait(p->fd, p->evlist, p->nreg, msec);
-    }
+    int nevt = wait_events(p, sec);
 
     // return number of event
     if (nevt != -1) {
@@ -355,6 +386,10 @@ LUALIB_API int luaopen_epoll(lua_State *L)
         {"consume",   consume_lua  },
         {NULL,        NULL         }
     };
+
+#if HAVE_EPOLL_PWAIT2
+    check_pwait2();
+#endif
 
     libopen_poll_event(L);
     libopen_poll_read(L);

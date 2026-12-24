@@ -1,6 +1,10 @@
 local testcase = require('testcase')
 local socketpair = require('testcase.socketpair')
+local nanotime = require('testcase.timer').nanotime
 local epoll = require('epoll')
+-- true if test/no_pwait2.c is preloaded
+local NO_PWAIT2 = (os.getenv('LD_PRELOAD') or ''):find('no_pwait2', 1, true) ~=
+                      nil
 
 if not epoll.usable() then
     function testcase.usable()
@@ -105,6 +109,44 @@ function testcase.wait()
     -- test that event occurred repeatedly as default
     assert(Writer:write('test'))
     nevt = assert(ep:wait())
+    assert.equal(nevt, 1)
+end
+
+function testcase.wait_for_less_than_1_msec()
+    local ep = assert(epoll.new())
+    local ev = ep:new_event()
+    assert(ev:as_read(Reader:fd()))
+
+    -- use the shortest time, because the process may be suspended at any time
+    local elapsed = math.huge
+    for _ = 1, 10 do
+        local t = nanotime()
+        local nevt = assert(ep:wait(0.0005))
+        elapsed = math.min(elapsed, nanotime() - t)
+        assert.equal(nevt, 0)
+    end
+    if NO_PWAIT2 then
+        -- test that return immediately because the fraction is truncated
+        assert.less(elapsed, 0.0005)
+    else
+        -- test that wait for a fraction of a millisecond
+        -- NOTE: this fails if the system does not support epoll_pwait2
+        assert.greater_or_equal(elapsed, 0.0005)
+    end
+
+    -- test that return immediately if timeout is 0
+    local nevt = assert(ep:wait(0))
+    assert.equal(nevt, 0)
+end
+
+function testcase.wait_with_huge_timeout()
+    local ep = assert(epoll.new())
+    local ev = ep:new_event()
+    assert(ev:as_read(Reader:fd()))
+    assert(Writer:write('test'))
+
+    -- test that accept a timeout that exceeds the limit of the system
+    local nevt = assert(ep:wait(math.huge))
     assert.equal(nevt, 1)
 end
 
