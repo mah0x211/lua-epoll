@@ -1,4 +1,5 @@
 local testcase = require('testcase')
+local fork = require('testcase.fork')
 local nanotime = require('testcase.timer').nanotime
 local epoll = require('epoll')
 local errno = require('errno')
@@ -100,6 +101,30 @@ function testcase.unconsumed_event_is_not_delivered_to_new_timer()
     -- test that the new timer expires
     assert.equal(assert(ep:wait()), 1)
     assert.equal(ep:consume(), newev)
+end
+
+function testcase.timer_expiration_is_received_by_only_one_process()
+    local ep = assert(epoll.new())
+    local ev = ep:new_event()
+    assert(ev:as_timer(1, 0.5))
+    assert.equal(assert(ep:wait()), 1)
+
+    local p = assert(fork())
+    if p:is_child() then
+        assert.equal(ep:consume(), ev)
+        return
+    end
+    assert(p:wait())
+
+    -- test that consume does not block until the timer expires again
+    local t = nanotime()
+    assert.is_nil(ep:consume())
+    assert.less(nanotime() - t, 0.1)
+    assert.is_true(ev:is_enabled())
+
+    -- test that the timer expires again
+    assert.equal(assert(ep:wait()), 1)
+    assert.equal(ep:consume(), ev)
 end
 
 function testcase.is_enabled()

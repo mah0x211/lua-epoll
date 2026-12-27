@@ -1,4 +1,5 @@
 local testcase = require('testcase')
+local fork = require('testcase.fork')
 local assert = require('assert')
 local epoll = require('epoll')
 local errno = require('errno')
@@ -226,6 +227,31 @@ function testcase.trigger_counter_mode_multiple()
     -- test that event does not fire after consume (all triggers consumed)
     nevt = assert(ep:wait(0))
     assert.equal(nevt, 0)
+end
+
+function testcase.trigger_is_received_by_only_one_process()
+    local ep = assert(epoll.new())
+    local ev = ep:new_event()
+    assert(ev:as_trigger())
+    assert(ev:trigger())
+    assert.equal(assert(ep:wait(1)), 1)
+
+    local p = assert(fork())
+    if p:is_child() then
+        assert.equal(ep:consume(), ev)
+        return
+    end
+    assert(p:wait())
+
+    -- test that consume skips the event without error
+    local oev, _, _, _, err = ep:consume()
+    assert.is_nil(oev)
+    assert.is_nil(err)
+
+    -- test that the event occurs again
+    assert(ev:trigger())
+    assert.equal(assert(ep:wait(1)), 1)
+    assert.equal(ep:consume(), ev)
 end
 
 function testcase.trigger_semaphore_mode()

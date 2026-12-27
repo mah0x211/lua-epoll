@@ -96,6 +96,70 @@ function testcase.watch_unwatch()
     assert.is_nil(errnum)
 end
 
+function testcase.signal_is_received_by_only_one_epoll()
+    local ep1 = assert(epoll.new())
+    local ep2 = assert(epoll.new())
+    local ev1 = ep1:new_event()
+    local ev2 = ep2:new_event()
+    assert(ev1:as_signal(signal.SIGUSR2))
+    assert(ev2:as_signal(signal.SIGUSR2))
+    assert(signal.block(signal.SIGUSR2))
+
+    -- test that consume skips the event if the signal is already received
+    assert(signal.kill(signal.SIGUSR2, getpid()))
+    assert.equal(assert(ep1:wait(1)), 1)
+    assert.equal(assert(ep2:wait(1)), 1)
+    assert.equal(ep1:consume(), ev1)
+    local ev, udata, disabled, eof, err, errnum = ep2:consume()
+    assert.is_nil(ev)
+    assert.is_nil(udata)
+    assert.is_nil(disabled)
+    assert.is_nil(eof)
+    assert.is_nil(err)
+    assert.is_nil(errnum)
+
+    -- test that wait does not block if the signal is already received
+    assert(signal.kill(signal.SIGUSR2, getpid()))
+    assert.equal(assert(ep1:wait(1)), 1)
+    assert.equal(assert(ep2:wait(1)), 1)
+    assert.equal(ep1:consume(), ev1)
+    assert.equal(assert(ep2:wait(0.01)), 0)
+
+    -- test that the skipped event receives the next signal
+    assert(signal.kill(signal.SIGUSR2, getpid()))
+    assert.equal(assert(ep2:wait(1)), 1)
+    assert.equal(ep2:consume(), ev2)
+end
+
+function testcase.oneshot_signal_is_received_by_only_one_epoll()
+    local ep1 = assert(epoll.new())
+    local ep2 = assert(epoll.new())
+    local ev1 = ep1:new_event()
+    local ev2 = ep2:new_event()
+    assert(ev1:as_oneshot())
+    assert(ev2:as_oneshot())
+    assert(ev1:as_signal(signal.SIGUSR2))
+    assert(ev2:as_signal(signal.SIGUSR2))
+    assert(signal.block(signal.SIGUSR2))
+
+    -- test that the skipped event is not disabled
+    assert(signal.kill(signal.SIGUSR2, getpid()))
+    assert.equal(assert(ep1:wait(1)), 1)
+    assert.equal(assert(ep2:wait(1)), 1)
+    assert.equal(ep1:consume(), ev1)
+    assert.is_false(ev1:is_enabled())
+    assert.is_nil(ep2:consume())
+    assert.is_true(ev2:is_enabled())
+
+    -- test that the skipped event receives the next signal only once
+    assert(signal.kill(signal.SIGUSR2, getpid()))
+    assert.equal(assert(ep2:wait(1)), 1)
+    local ev, _, disabled = ep2:consume()
+    assert.equal(ev, ev2)
+    assert.is_true(disabled)
+    assert.is_false(ev2:is_enabled())
+end
+
 function testcase.is_enabled()
     local ep = assert(epoll.new())
     local ev = ep:new_event()

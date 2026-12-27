@@ -25,32 +25,14 @@
 #include <sys/signalfd.h>
 #include <time.h>
 
-static int check_event_status(lua_State *L, poll_event_t *ev, int uv_idx)
+static int drain_event(poll_event_t *ev)
 {
-    int rc = POLL_OK;
-
-    if (ev->reg_evt.events & EV_ONESHOT) {
-        // oneshot event should be disabled
-        if (poll_unwatch_event_at(L, ev, uv_idx) == POLL_ERROR) {
-            return POLL_ERROR;
-        } else if (ev->occ_evt.events & (EV_EOF | EV_ERROR)) {
-            return EV_EOF;
-        }
-        rc = EV_ONESHOT;
-    } else if (ev->occ_evt.events & (EV_EOF | EV_ERROR)) {
-        // event should be disabled when error occurred or EV_EOF is set
-        if (poll_unwatch_event_at(L, ev, uv_idx) == POLL_ERROR) {
-            return POLL_ERROR;
-        }
-        return EV_EOF;
-    }
-
-    // drain event data
     union {
         struct signalfd_siginfo siginfo;
         uint64_t nexpires;
     } data;
     int size = sizeof(uint64_t);
+
     switch (ev->filter) {
     case EVFILT_SIGNAL:
         size = sizeof(struct signalfd_siginfo);
@@ -58,9 +40,47 @@ static int check_event_status(lua_State *L, poll_event_t *ev, int uv_idx)
     case EVFILT_TIMER:
     case EVFILT_TRIGGER:
         if (read(EVENTFD(ev->reg_evt.data), (void *)&data, size) == -1) {
-            return POLL_ERROR;
+            // the data may have already been read by others: e.g. by another
+            // poll instance that watches the same signal, or by another process
+            // that shares the descriptor
+            return (errno == EAGAIN) ? POLL_EDRAINED : POLL_ERROR;
         }
         break;
+    }
+
+    return POLL_OK;
+}
+
+static int check_event_status(lua_State *L, poll_event_t *ev, int uv_idx)
+{
+    if (ev->occ_evt.events & (EV_EOF | EV_ERROR)) {
+        // event should be disabled when error occurred or EV_EOF is set
+        if (poll_unwatch_event_at(L, ev, uv_idx) == POLL_ERROR) {
+            return POLL_ERROR;
+        }
+        return EV_EOF;
+    }
+
+    int rc = drain_event(ev);
+    if (ev->reg_evt.events & EV_ONESHOT) {
+        if (rc == POLL_EDRAINED &&
+            epoll_ctl(ev->p->fd, EPOLL_CTL_MOD, EVENTFD(ev->reg_evt.data),
+                      &ev->reg_evt) == 0) {
+            // the kernel disabled the event when it was reported, so that it
+            // must be enabled again to wait for the next one
+            return POLL_EDRAINED;
+        }
+
+        // oneshot event should be disabled
+        int errnum = errno;
+        if (poll_unwatch_event_at(L, ev, uv_idx) == POLL_ERROR) {
+            return POLL_ERROR;
+        }
+        errno = errnum;
+        if (rc == POLL_OK) {
+            return EV_ONESHOT;
+        }
+        return POLL_ERROR;
     }
 
     return rc;
@@ -105,6 +125,10 @@ RECONSUME:
     switch (check_event_status(L, ev, 2)) {
     case POLL_OK:
         return 2;
+
+    case POLL_EDRAINED:
+        // event data has already been read by others
+        goto RECONSUME;
 
     case EV_ONESHOT:
         lua_pushboolean(L, 1);
