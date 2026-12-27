@@ -27,8 +27,8 @@
 
 int poll_trigger_new(lua_State *L)
 {
-    poll_event_t *ev = luaL_checkudata(L, 1, POLL_EVENT_MT);
-    int semaphore    = lua_toboolean(L, 2);
+    luaL_checkudata(L, 1, POLL_EVENT_MT);
+    int semaphore = lua_toboolean(L, 2);
     int flags = EFD_CLOEXEC | EFD_NONBLOCK | (semaphore ? EFD_SEMAPHORE : 0);
 
     // keep udata reference (arg 3)
@@ -47,7 +47,6 @@ int poll_trigger_new(lua_State *L)
     // place the uservalue of the poll instance at the index 4
     lua_settop(L, 3);
     poll_event_getuv(L, 1, EVENT_UV_POLL);
-    ev->reg_evt.events = 0;
     if (poll_register_event(L, 4, EVFILT_TRIGGER, efd, efd) != POLL_OK) {
         int err = errno;
         close(efd);

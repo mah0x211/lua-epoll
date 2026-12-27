@@ -191,6 +191,33 @@ function testcase.getinfo()
     assert.match(err, 'invalid option')
 end
 
+function testcase.event_type_is_kept_by_as_trigger()
+    local ep = assert(epoll.new())
+
+    -- test that the event is unwatched after it is consumed
+    local ev = ep:new_event()
+    assert(ev:as_oneshot())
+    assert(ev:as_trigger())
+    assert.is_true(ev:is_oneshot())
+    assert(ev:trigger())
+    assert.equal(assert(ep:wait(1)), 1)
+    local oev, _, disabled = ep:consume()
+    assert.equal(oev, ev)
+    assert.is_true(disabled)
+    assert.is_false(ev:is_enabled())
+
+    -- test that the event remains edge-triggered
+    ev = ep:new_event()
+    assert(ev:as_edge())
+    assert(ev:as_trigger())
+    assert.is_true(ev:is_edge())
+    for _ = 1, 2 do
+        assert(ev:trigger())
+        assert.equal(assert(ep:wait(1)), 1)
+        assert.equal(ep:consume(), ev)
+    end
+end
+
 function testcase.trigger_counter_mode()
     local ep = assert(epoll.new())
     local ev = ep:new_event()
