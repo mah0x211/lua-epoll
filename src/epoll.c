@@ -25,13 +25,13 @@
 #include <sys/signalfd.h>
 #include <time.h>
 
-static int check_event_status(lua_State *L, poll_event_t *ev)
+static int check_event_status(lua_State *L, poll_event_t *ev, int uv_idx)
 {
     int rc = POLL_OK;
 
     if (ev->reg_evt.events & EV_ONESHOT) {
         // oneshot event should be disabled
-        if (poll_unwatch_event(L, ev) == POLL_ERROR) {
+        if (poll_unwatch_event_at(L, ev, uv_idx) == POLL_ERROR) {
             return POLL_ERROR;
         } else if (ev->occ_evt.events & (EV_EOF | EV_ERROR)) {
             return EV_EOF;
@@ -39,7 +39,7 @@ static int check_event_status(lua_State *L, poll_event_t *ev)
         rc = EV_ONESHOT;
     } else if (ev->occ_evt.events & (EV_EOF | EV_ERROR)) {
         // event should be disabled when error occurred or EV_EOF is set
-        if (poll_unwatch_event(L, ev) == POLL_ERROR) {
+        if (poll_unwatch_event_at(L, ev, uv_idx) == POLL_ERROR) {
             return POLL_ERROR;
         }
         return EV_EOF;
@@ -85,18 +85,24 @@ RECONSUME:
         p->nevt = 0;
     }
 
-    // NOTE: if poll_evset_get() returns a poll_event_t instance, it is placed
-    // on the stack top.
-    poll_event_t *ev = poll_evset_get(L, p, &evt);
+    poll_event_t *ev = poll_evset_get(p, &evt);
     if (!ev) {
         // event is already unwatched
         goto RECONSUME;
     }
     ev->occ_evt = evt;
-    pushref(L, ev->ref_udata);
+
+    // push the event and udata: [ep, ep_uv, ev, udata]
+    lua_getuservalue(L, 1);
+    lua_rawgeti(L, 2, EVENTFD(evt.data));
+    if (ev->has_udata) {
+        poll_event_getuv(L, 3, EVENT_UV_UDATA);
+    } else {
+        lua_pushnil(L);
+    }
 
     // check event status
-    switch (check_event_status(L, ev)) {
+    switch (check_event_status(L, ev, 2)) {
     case POLL_OK:
         return 2;
 
@@ -117,29 +123,29 @@ RECONSUME:
     }
 }
 
-static int cleanup_unconsumed_events(lua_State *L, poll_t *p)
+static int cleanup_unconsumed_events(lua_State *L, int poll_idx)
 {
-    while (p->cur < p->nevt) {
-        event_t evt      = p->evlist[p->cur++];
-        poll_event_t *ev = poll_evset_get(L, p, &evt);
+    poll_t *p = lua_touserdata(L, poll_idx);
 
-        if (!ev) {
-            // event is already unwatched
-            continue;
+    if (p->cur < p->nevt) {
+        lua_getuservalue(L, poll_idx);
+        int uv_idx = lua_gettop(L);
+
+        while (p->cur < p->nevt) {
+            event_t evt      = p->evlist[p->cur++];
+            poll_event_t *ev = poll_evset_get(p, &evt);
+
+            if (!ev) {
+                // event is already unwatched
+                continue;
+            }
+            ev->occ_evt = evt;
+            if (check_event_status(L, ev, uv_idx) == POLL_ERROR) {
+                lua_pop(L, 1);
+                return POLL_ERROR;
+            }
         }
-        ev->occ_evt = evt;
-
-        switch (check_event_status(L, ev)) {
-        case POLL_OK:
-        case EV_ONESHOT:
-        case EV_EOF:
-            lua_pop(L, 1);
-            continue;
-
-        default:
-            lua_pop(L, 1);
-            return POLL_ERROR;
-        }
+        lua_pop(L, 1);
     }
     p->cur  = 0;
     p->nevt = 0;
@@ -193,8 +199,17 @@ static int wait_lua(lua_State *L)
     // default timeout: -1(never timeout)
     lua_Number sec = luaL_optnumber(L, 2, -1);
 
+    if (p->fd == -1) {
+        // already finalized
+        errno = EBADF;
+        lua_pushnil(L);
+        lua_pushstring(L, strerror(errno));
+        lua_pushinteger(L, errno);
+        return 3;
+    }
+
     // cleanup current events
-    if (cleanup_unconsumed_events(L, p) == POLL_ERROR) {
+    if (cleanup_unconsumed_events(L, 1) == POLL_ERROR) {
         lua_pushnil(L);
         lua_pushstring(L, strerror(errno));
         lua_pushinteger(L, errno);
@@ -214,10 +229,11 @@ static int wait_lua(lua_State *L)
         while (evsize < p->nreg) {
             evsize *= 2;
         }
-        p->evlist     = lua_newuserdata(L, sizeof(event_t) * evsize);
-        p->ref_evlist = unref(L, p->ref_evlist);
-        p->ref_evlist = getref(L);
-        p->evsize     = evsize;
+        lua_getuservalue(L, 1);
+        event_t *evlist = lua_newuserdata(L, sizeof(event_t) * evsize);
+        lua_rawseti(L, -2, POLL_UV_EVLIST);
+        p->evlist = evlist;
+        p->evsize = evsize;
     }
 
     int nevt = wait_events(p, sec);
@@ -253,12 +269,15 @@ static int new_event_lua(lua_State *L)
     poll_event_t *ev = lua_newuserdata(L, sizeof(poll_event_t));
 
     *ev = (poll_event_t){
-        .p         = p,
-        .ref_poll  = getrefat(L, 1),
-        .ref_udata = LUA_NOREF,
-        .reg_evt   = (event_t){0},
-        .occ_evt   = (event_t){0},
+        .p       = p,
+        .reg_evt = (event_t){0},
+        .occ_evt = (event_t){0},
     };
+    // create uservalue
+    lua_createtable(L, 2, 0);
+    lua_getuservalue(L, 1);
+    lua_rawseti(L, -2, EVENT_UV_POLL);
+    lua_setuservalue(L, -2);
     // set metatable
     setupvaluemt(L);
 
@@ -269,8 +288,17 @@ static int renew_lua(lua_State *L)
 {
     poll_t *p = luaL_checkudata(L, 1, POLL_MT);
 
+    if (p->fd == -1) {
+        // already finalized. a new descriptor would never be closed
+        errno = EBADF;
+        lua_pushboolean(L, 0);
+        lua_pushstring(L, strerror(errno));
+        lua_pushinteger(L, errno);
+        return 3;
+    }
+
     // cleanup current events before renew
-    if (cleanup_unconsumed_events(L, p) != POLL_OK) {
+    if (cleanup_unconsumed_events(L, 1) != POLL_OK) {
         lua_pushboolean(L, 0);
         lua_pushstring(L, strerror(errno));
         lua_pushinteger(L, errno);
@@ -314,14 +342,9 @@ static int gc_lua(lua_State *L)
 {
     poll_t *p = lua_touserdata(L, 1);
 
+    // NOTE: this instance may still be used by the finalizers of other objects
     close(p->fd);
-    p->ref_evset         = unref(L, p->ref_evset);
-    p->ref_evset_read    = unref(L, p->ref_evset_read);
-    p->ref_evset_write   = unref(L, p->ref_evset_write);
-    p->ref_evset_signal  = unref(L, p->ref_evset_signal);
-    p->ref_evset_timer   = unref(L, p->ref_evset_timer);
-    p->ref_evset_trigger = unref(L, p->ref_evset_trigger);
-    p->ref_evlist        = unref(L, p->ref_evlist);
+    p->fd = -1;
 
     return 0;
 }
@@ -332,14 +355,7 @@ static int new_lua(lua_State *L)
 
     *p = (poll_t){
         // create poll descriptor
-        .fd                = poll_open(),
-        .ref_evset         = LUA_NOREF,
-        .ref_evset_read    = LUA_NOREF,
-        .ref_evset_write   = LUA_NOREF,
-        .ref_evset_signal  = LUA_NOREF,
-        .ref_evset_timer   = LUA_NOREF,
-        .ref_evset_trigger = LUA_NOREF,
-        .ref_evlist        = LUA_NOREF,
+        .fd = poll_open(),
     };
 
     if (p->fd == -1) {
@@ -349,22 +365,15 @@ static int new_lua(lua_State *L)
         lua_pushinteger(L, errno);
         return 3;
     }
+    sigemptyset(&p->signals);
     luaL_getmetatable(L, POLL_MT);
     lua_setmetatable(L, -2);
 
-    // create evset tables
+    // create uservalue
     lua_newtable(L);
-    p->ref_evset = getref(L);
-    lua_newtable(L);
-    p->ref_evset_read = getref(L);
-    lua_newtable(L);
-    p->ref_evset_write = getref(L);
-    lua_newtable(L);
-    p->ref_evset_signal = getref(L);
-    lua_newtable(L);
-    p->ref_evset_timer = getref(L);
-    lua_newtable(L);
-    p->ref_evset_trigger = getref(L);
+    lua_pushvalue(L, -2);
+    lua_rawseti(L, -2, POLL_UV_SELF);
+    lua_setuservalue(L, -2);
 
     return 1;
 }

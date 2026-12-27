@@ -132,7 +132,10 @@ int poll_signal_new(lua_State *L)
         return 3;
     }
 
-    if (poll_is_owned(L, ev->p, EVFILT_SIGNAL, signo)) {
+    // place the uservalue of the poll instance at the index 4
+    lua_settop(L, 3);
+    poll_event_getuv(L, 1, EVENT_UV_POLL);
+    if (poll_is_owned(ev->p, EVFILT_SIGNAL, signo)) {
         // already registered
         errno = EEXIST;
         lua_pushnil(L);
@@ -153,7 +156,7 @@ int poll_signal_new(lua_State *L)
         return 3;
     }
 
-    if (poll_register_event(L, ev, EVFILT_SIGNAL, signo, fd) != POLL_OK) {
+    if (poll_register_event(L, 4, EVFILT_SIGNAL, signo, fd) != POLL_OK) {
         close(fd);
         lua_pushnil(L);
         lua_pushstring(L, strerror(errno));
@@ -162,7 +165,7 @@ int poll_signal_new(lua_State *L)
     }
     // keep udata reference
     if (!lua_isnoneornil(L, 3)) {
-        ev->ref_udata = getrefat(L, 3);
+        poll_event_setudata(L, 1, 3);
     }
 
     lua_settop(L, 1);

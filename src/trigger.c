@@ -33,7 +33,7 @@ int poll_trigger_new(lua_State *L)
 
     // keep udata reference (arg 3)
     if (!lua_isnoneornil(L, 3)) {
-        ev->ref_udata = getrefat(L, 3);
+        poll_event_setudata(L, 1, 3);
     }
 
     int efd = eventfd(0, flags);
@@ -44,8 +44,11 @@ int poll_trigger_new(lua_State *L)
         return 3;
     }
 
+    // place the uservalue of the poll instance at the index 4
+    lua_settop(L, 3);
+    poll_event_getuv(L, 1, EVENT_UV_POLL);
     ev->reg_evt.events = 0;
-    if (poll_register_event(L, ev, EVFILT_TRIGGER, efd, efd) != POLL_OK) {
+    if (poll_register_event(L, 4, EVFILT_TRIGGER, efd, efd) != POLL_OK) {
         int err = errno;
         close(efd);
         errno = err;

@@ -121,14 +121,17 @@ int poll_write_new(lua_State *L)
     int fd           = luaL_checkinteger(L, 2);
     int dupfd        = fd;
 
-    if (poll_is_owned(L, ev->p, EVFILT_WRITE, fd)) {
+    // place the uservalue of the poll instance at the index 4
+    lua_settop(L, 3);
+    poll_event_getuv(L, 1, EVENT_UV_POLL);
+    if (poll_is_owned(ev->p, EVFILT_WRITE, fd)) {
         // already registered
         errno = EEXIST;
         lua_pushnil(L);
         lua_pushstring(L, strerror(errno));
         lua_pushinteger(L, errno);
         return 3;
-    } else if (poll_is_owned(L, ev->p, EVFILT_READ, fd)) {
+    } else if (poll_is_owned(ev->p, EVFILT_READ, fd)) {
         // NOTE: epoll does not support to watch both read and write events on
         // the same fd. so, duplicate fd.
         dupfd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
@@ -141,7 +144,7 @@ int poll_write_new(lua_State *L)
         }
     }
 
-    if (poll_register_event(L, ev, EVFILT_WRITE, fd, dupfd) != POLL_OK) {
+    if (poll_register_event(L, 4, EVFILT_WRITE, fd, dupfd) != POLL_OK) {
         if (dupfd != fd) {
             close(dupfd);
         }
@@ -152,7 +155,7 @@ int poll_write_new(lua_State *L)
     }
     // keep udata reference
     if (!lua_isnoneornil(L, 3)) {
-        ev->ref_udata = getrefat(L, 3);
+        poll_event_setudata(L, 1, 3);
     }
 
     lua_settop(L, 1);

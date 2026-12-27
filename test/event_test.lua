@@ -203,6 +203,23 @@ function testcase.collected_event_releases_identifier()
     end
 end
 
+function testcase.collected_event_that_udata_refers_to_releases_identifier()
+    for _, register in pairs(REGISTER) do
+        local ep = assert(epoll.new())
+        local ev = assert(register(ep:new_event()))
+        ev:udata({
+            ev,
+        })
+        assert(ev:unwatch())
+
+        -- test that identifier can be registered after event is collected
+        ev = nil -- luacheck: ignore ev
+        collectgarbage()
+        collectgarbage()
+        assert(register(ep:new_event()))
+    end
+end
+
 function testcase.watch_after_opposite_event_is_registered()
     assert(Writer:write('test'))
     for _, v in ipairs({
