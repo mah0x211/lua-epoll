@@ -184,6 +184,8 @@ int poll_event_unwatch_lua(lua_State *L, const char *tname);
 
 int poll_event_is_enabled_lua(lua_State *L, const char *tname);
 int poll_event_is_eof_lua(lua_State *L, const char *tname);
+int poll_event_is_readable_lua(lua_State *L, const char *tname);
+int poll_event_is_writable_lua(lua_State *L, const char *tname);
 int poll_event_is_level_lua(lua_State *L, const char *tname);
 int poll_event_as_level_lua(lua_State *L, const char *tname);
 int poll_event_is_edge_lua(lua_State *L, const char *tname);

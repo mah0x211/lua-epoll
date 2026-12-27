@@ -384,6 +384,70 @@ function testcase.read_event_detects_that_peer_stopped_sending()
     end
 end
 
+function testcase.is_readable_is_writable()
+    local ep = assert(epoll.new())
+    for _, v in ipairs({
+        {
+            'as_read',
+            Reader:fd(),
+        },
+        {
+            'as_write',
+            Writer:fd(),
+        },
+        {
+            'as_timer',
+            1,
+            0.001,
+        },
+        {
+            'as_trigger',
+        },
+    }) do
+        local method, ident, sec = v[1], v[2], v[3]
+        local is_write = method == 'as_write'
+        local ev = ep:new_event()
+        assert(ev[method](ev, ident, sec))
+        if method == 'as_read' then
+            assert(Writer:write('test'))
+        elseif method == 'as_trigger' then
+            assert(ev:trigger())
+        end
+
+        -- test that return false if the event has not been consumed
+        assert.equal(assert(ep:wait(1)), 1)
+        assert.is_false(ev:is_readable())
+        assert.is_false(ev:is_writable())
+
+        -- test that return the side of the occurred event
+        assert.equal(ep:consume(), ev)
+        assert.equal(ev:is_readable(), not is_write)
+        assert.equal(ev:is_writable(), is_write)
+
+        -- test that the side is kept while the event is not watched
+        assert(ev:unwatch())
+        assert.equal(ev:is_readable(), not is_write)
+        assert.equal(ev:is_writable(), is_write)
+
+        -- test that the side is cleared by revert
+        assert(ev:revert())
+        assert(ev[method](ev, ident, sec))
+        assert.is_false(ev:is_readable())
+        assert.is_false(ev:is_writable())
+        assert(ev:revert())
+    end
+
+    -- test that return the side even if the event occurred with eof
+    local ev = ep:new_event()
+    assert(ev:as_write(Writer:fd()))
+    Reader:close()
+    assert.equal(assert(ep:wait(1)), 1)
+    assert.equal(ep:consume(), ev)
+    assert.is_true(ev:is_eof())
+    assert.is_false(ev:is_readable())
+    assert.is_true(ev:is_writable())
+end
+
 function testcase.exclusive_read_event_does_not_detect_that_peer_stopped_sending()
     local ep = assert(epoll.new())
     local ev = ep:new_event(true)

@@ -557,6 +557,21 @@ int poll_event_is_eof_lua(lua_State *L, const char *tname)
     return 1;
 }
 
+int poll_event_is_readable_lua(lua_State *L, const char *tname)
+{
+    poll_event_t *ev = luaL_checkudata(L, 1, tname);
+    // NOTE: the signal, timer and trigger events occur on the read side
+    lua_pushboolean(L, ev->occ_evt.events && ev->filter != EVFILT_WRITE);
+    return 1;
+}
+
+int poll_event_is_writable_lua(lua_State *L, const char *tname)
+{
+    poll_event_t *ev = luaL_checkudata(L, 1, tname);
+    lua_pushboolean(L, ev->occ_evt.events && ev->filter == EVFILT_WRITE);
+    return 1;
+}
+
 int poll_event_is_level_lua(lua_State *L, const char *tname)
 {
     poll_event_t *ev = luaL_checkudata(L, 1, tname);

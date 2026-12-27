@@ -72,6 +72,8 @@ function testcase.watch_unwatch()
     assert.equal(nevt, 1)
     local oev = assert(ep:consume())
     assert.equal(oev, ev)
+    assert.is_true(oev:is_readable())
+    assert.is_false(oev:is_writable())
 
     -- test that event does not occur when signal is not received
     nevt = assert(ep:wait(0.01))
