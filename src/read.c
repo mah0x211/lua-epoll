@@ -121,14 +121,17 @@ int poll_raed_new(lua_State *L)
     int fd           = luaL_checkinteger(L, 2);
     int dupfd        = fd;
 
-    if (poll_is_owned(L, ev->p, EVFILT_READ, fd)) {
+    // place the uservalue of the poll instance at the index 4
+    lua_settop(L, 3);
+    poll_event_getuv(L, 1, EVENT_UV_POLL);
+    if (poll_is_owned(ev->p, EVFILT_READ, fd)) {
         // already registered
         errno = EEXIST;
         lua_pushnil(L);
         lua_pushstring(L, strerror(errno));
         lua_pushinteger(L, errno);
         return 3;
-    } else if (poll_is_owned(L, ev->p, EVFILT_WRITE, fd)) {
+    } else if (poll_is_owned(ev->p, EVFILT_WRITE, fd)) {
         // NOTE: epoll does not support to watch both read and write events on
         // the same fd. so, duplicate fd.
         dupfd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
@@ -141,7 +144,7 @@ int poll_raed_new(lua_State *L)
         }
     }
 
-    if (poll_register_event(L, ev, EVFILT_READ, fd, dupfd) != POLL_OK) {
+    if (poll_register_event(L, 4, EVFILT_READ, fd, dupfd) != POLL_OK) {
         if (dupfd != fd) {
             close(dupfd);
         }
@@ -152,12 +155,11 @@ int poll_raed_new(lua_State *L)
     }
     // keep udata reference
     if (!lua_isnoneornil(L, 3)) {
-        ev->ref_udata = getrefat(L, 3);
+        poll_event_setudata(L, 1, 3);
     }
 
     lua_settop(L, 1);
-    luaL_getmetatable(L, MODULE_MT);
-    lua_setmetatable(L, -2);
+    setupvaluemt(L);
     return 1;
 }
 
@@ -171,7 +173,6 @@ void libopen_poll_read(lua_State *L)
     struct luaL_Reg method[] = {
         {"type",       type_lua      },
         {"renew",      renew_lua     },
-        {"revert",     revert_lua    },
         {"watch",      watch_lua     },
         {"unwatch",    unwatch_lua   },
         {"is_enabled", is_enabled_lua},
@@ -201,6 +202,9 @@ void libopen_poll_read(lua_State *L)
         lua_pushcfunction(L, ptr->func);
         lua_setfield(L, -2, ptr->name);
     }
+    // the event becomes epoll.event when it is reverted
+    pushmtfunction(L, revert_lua, POLL_EVENT_MT);
+    lua_setfield(L, -2, "revert");
     lua_setfield(L, -2, "__index");
     lua_pop(L, 1);
 }

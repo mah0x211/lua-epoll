@@ -83,20 +83,15 @@ void libopen_poll_event(lua_State *L)
         {NULL,         NULL        }
     };
     struct luaL_Reg method[] = {
-        {"type",       type_lua        },
-        {"renew",      renew_lua       },
-        {"is_level",   is_level_lua    },
-        {"as_level",   as_level_lua    },
-        {"is_edge",    is_edge_lua     },
-        {"as_edge",    as_edge_lua     },
-        {"is_oneshot", is_oneshot_lua  },
-        {"as_oneshot", as_oneshot_lua  },
-        {"as_read",    poll_raed_new   },
-        {"as_write",   poll_write_new  },
-        {"as_signal",  poll_signal_new },
-        {"as_timer",   poll_timer_new  },
-        {"as_trigger", poll_trigger_new},
-        {NULL,         NULL            }
+        {"type",       type_lua      },
+        {"renew",      renew_lua     },
+        {"is_level",   is_level_lua  },
+        {"as_level",   as_level_lua  },
+        {"is_edge",    is_edge_lua   },
+        {"as_edge",    as_edge_lua   },
+        {"is_oneshot", is_oneshot_lua},
+        {"as_oneshot", as_oneshot_lua},
+        {NULL,         NULL          }
     };
 
     // create metatable
@@ -112,6 +107,17 @@ void libopen_poll_event(lua_State *L)
         lua_pushcfunction(L, ptr->func);
         lua_setfield(L, -2, ptr->name);
     }
+    // the event becomes the following types when it is registered
+    pushmtfunction(L, poll_raed_new, POLL_READ_MT);
+    lua_setfield(L, -2, "as_read");
+    pushmtfunction(L, poll_write_new, POLL_WRITE_MT);
+    lua_setfield(L, -2, "as_write");
+    pushmtfunction(L, poll_signal_new, POLL_SIGNAL_MT);
+    lua_setfield(L, -2, "as_signal");
+    pushmtfunction(L, poll_timer_new, POLL_TIMER_MT);
+    lua_setfield(L, -2, "as_timer");
+    pushmtfunction(L, poll_trigger_new, POLL_TRIGGER_MT);
+    lua_setfield(L, -2, "as_trigger");
     lua_setfield(L, -2, "__index");
     lua_pop(L, 1);
 }

@@ -228,3 +228,47 @@ function testcase.getinfo()
     assert.match(err, 'invalid option')
 end
 
+function testcase.many_identifiers()
+    local ep = assert(epoll.new())
+    local idents = {
+        0,
+        -1,
+        2147483647,
+        -2147483648,
+    }
+    for i = 1, 30 do
+        idents[#idents + 1] = i
+        idents[#idents + 1] = -i * 1024
+        idents[#idents + 1] = i * 65536
+    end
+    local evs = {}
+    for _, ident in ipairs(idents) do
+        evs[ident] = assert(ep:new_event():as_timer(ident, 10))
+    end
+
+    local function assert_eexist(ident)
+        local ev, err, eno = ep:new_event():as_timer(ident, 10)
+        assert.is_nil(ev)
+        assert.is_string(err)
+        assert.equal(eno, errno.EEXIST.code)
+    end
+
+    -- test that all identifiers are owned
+    for _, ident in ipairs(idents) do
+        assert.equal(evs[ident]:ident(), ident)
+        assert_eexist(ident)
+    end
+
+    -- test that only the identifiers of the reverted events are released
+    for i = 1, #idents, 2 do
+        assert(evs[idents[i]]:revert())
+    end
+    for i, ident in ipairs(idents) do
+        if i % 2 == 0 then
+            assert_eexist(ident)
+        else
+            assert(evs[ident]:as_timer(ident, 10))
+        end
+    end
+    assert.equal(#ep, #idents)
+end

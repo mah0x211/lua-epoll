@@ -3,6 +3,7 @@ local socketpair = require('testcase.socketpair')
 local nanotime = require('testcase.timer').nanotime
 local epoll = require('epoll')
 local EEXIST = require('errno').EEXIST.code
+local EBADF = require('errno').EBADF.code
 -- true if test/no_pwait2.c is preloaded
 local NO_PWAIT2 = (os.getenv('LD_PRELOAD') or ''):find('no_pwait2', 1, true) ~=
                       nil
@@ -111,6 +112,29 @@ function testcase.wait()
     assert(Writer:write('test'))
     nevt = assert(ep:wait())
     assert.equal(nevt, 1)
+end
+
+function testcase.wait_for_increasing_number_of_events()
+    local ep = assert(epoll.new())
+    local evs = {}
+
+    -- test that return all events even if the number of the events is increased
+    for i = 1, 70 do
+        local ev = assert(ep:new_event():as_trigger())
+        assert(ev:trigger())
+        evs[ev] = i
+
+        assert.equal(assert(ep:wait()), i)
+        local consumed = {}
+        for _ = 1, i do
+            local oev = assert(ep:consume())
+            assert.not_nil(evs[oev])
+            assert.is_nil(consumed[oev])
+            consumed[oev] = true
+            assert(oev:trigger())
+        end
+        assert.is_nil(ep:consume())
+    end
 end
 
 function testcase.wait_for_less_than_1_msec()
@@ -367,6 +391,167 @@ function testcase.oneshot_event_will_be_disabled_in_consume()
     assert.equal(errnum, EEXIST)
     assert(ev:revert())
     assert(newev:as_read(Reader:fd()))
+end
+
+function testcase.unreferenced_epoll_is_collected_with_events()
+    local function gc()
+        for _ = 1, 4 do
+            collectgarbage()
+        end
+    end
+
+    -- a new descriptor takes the lowest number, so that the number increases by
+    -- the number of the leaked descriptors
+    local function next_eventfd()
+        local ev = assert(epoll.new():new_event():as_trigger())
+        local fd = ev:ident()
+        assert(ev:revert())
+        gc()
+        return fd
+    end
+
+    local fd = Reader:fd()
+    for name, register in pairs({
+        ['not registered'] = function(ep)
+            ep:new_event()
+        end,
+        ['watched'] = function(ep)
+            assert(ep:new_event():as_read(fd))
+            assert(ep:new_event():as_write(fd))
+            assert(ep:new_event():as_timer(1, 10))
+            assert(ep:new_event():as_trigger())
+        end,
+        ['not watched'] = function(ep)
+            assert(assert(ep:new_event():as_timer(1, 10)):unwatch())
+        end,
+        ['reverted'] = function(ep)
+            assert(assert(ep:new_event():as_timer(1, 10)):revert())
+        end,
+        ['udata refers to watched event'] = function(ep)
+            local ev = ep:new_event()
+            assert(ev:as_timer(1, 10, {
+                ev,
+            }))
+        end,
+        ['udata refers to unwatched event'] = function(ep)
+            local ev = ep:new_event()
+            assert(ev:as_timer(1, 10, {
+                ev,
+            }))
+            assert(ev:unwatch())
+        end,
+        ['udata refers to epoll'] = function(ep)
+            assert(ep:new_event():as_timer(1, 10, {
+                ep,
+            }))
+        end,
+        ['udata refers to each other epoll'] = function(ep)
+            local other = assert(epoll.new())
+            assert(ep:new_event():as_timer(1, 10, other))
+            assert(other:new_event():as_timer(1, 10, ep))
+        end,
+        ['moved to another epoll'] = function(ep)
+            local ev = assert(ep:new_event():as_timer(1, 10))
+            assert(ev:renew(assert(epoll.new())))
+        end,
+        ['not consumed'] = function(ep)
+            assert(ep:new_event():as_write(fd))
+            assert.equal(assert(ep:wait()), 1)
+        end,
+    }) do
+        gc()
+        local eventfd = next_eventfd()
+        for _ = 1, 20 do
+            register(assert(epoll.new()))
+        end
+        gc()
+
+        -- test that descriptors are not leaked for each epoll instance
+        -- NOTE: LuaJIT may keep a few unused references for a while
+        assert(next_eventfd() - eventfd < 20, name)
+    end
+end
+
+function testcase.watched_event_is_not_collected()
+    local ep = assert(epoll.new())
+    local fd = Reader:fd()
+    assert(ep:new_event():as_read(fd, {
+        'context',
+    }))
+    for _ = 1, 4 do
+        collectgarbage()
+    end
+    assert(Writer:write('test'))
+
+    -- test that the event is delivered even if it is not referenced
+    assert.equal(#ep, 1)
+    assert.equal(assert(ep:wait()), 1)
+    local ev, ctx = assert(ep:consume())
+    assert.equal(ev:ident(), fd)
+    assert.equal(ctx, {
+        'context',
+    })
+end
+
+function testcase.event_keeps_epoll()
+    local ep = assert(epoll.new())
+    local ev = assert(ep:new_event():as_read(Reader:fd()))
+    assert(ev:unwatch())
+    ep = nil -- luacheck: ignore ep
+    for _ = 1, 4 do
+        collectgarbage()
+    end
+    assert(Writer:write('test'))
+
+    -- test that the event can be watched while it is referenced
+    assert(ev:watch())
+
+    -- test that the event can be moved to another epoll instance
+    local other = assert(epoll.new())
+    assert(ev:renew(other))
+    assert.equal(assert(other:wait()), 1)
+    assert.equal(other:consume(), ev)
+end
+
+function testcase.finalized_epoll()
+    local ep = assert(epoll.new())
+    local ev = assert(ep:new_event():as_read(Reader:fd()))
+    local unwatched = assert(ep:new_event():as_timer(1, 10))
+    assert(unwatched:unwatch())
+    local unregistered = ep:new_event()
+    assert(Writer:write('test'))
+    -- the finalizers of other objects may use the finalized instance
+    getmetatable(ep).__gc(ep)
+
+    -- test that wait() and renew() return EBADF
+    local n, err, eno = ep:wait(0)
+    assert.is_nil(n)
+    assert.is_string(err)
+    assert.equal(eno, EBADF)
+    local ok
+    ok, err, eno = ep:renew()
+    assert.is_false(ok)
+    assert.is_string(err)
+    assert.equal(eno, EBADF)
+    assert.is_nil(ep:consume())
+
+    -- test that the events cannot be watched
+    ok, err, eno = unwatched:watch()
+    assert.is_false(ok)
+    assert.is_string(err)
+    assert.equal(eno, EBADF)
+    assert.is_false(unwatched:is_enabled())
+    ok, err, eno = unregistered:as_timer(2, 10)
+    assert.is_nil(ok)
+    assert.is_string(err)
+    assert.equal(eno, EBADF)
+
+    -- test that the events can be reverted, or moved to another epoll instance
+    assert(unwatched:revert())
+    local other = assert(epoll.new())
+    assert(ev:renew(other))
+    assert.equal(assert(other:wait()), 1)
+    assert.equal(other:consume(), ev)
 end
 
 function testcase.edge_triggered_event_will_not_repeat()
