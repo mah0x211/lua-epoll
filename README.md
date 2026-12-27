@@ -62,9 +62,17 @@ disabled any events that have occurred and renew the file descriptor held by the
 - `errno:number`: error number.
 
 
-## ev = ep:new_event()
+## ev = ep:new_event( [exclusive] )
 
 create a new `epoll.event` instance.
+
+if multiple processes watch the same listening socket with their own epoll instances, all of them may be woken up for each connection. an exclusive event reduces these wake-ups by using the `EPOLLEXCLUSIVE` flag.
+
+**NOTE:** the exclusive event cannot be changed to a one-shot event. it remains exclusive even after it is reverted.
+
+**Parameters**
+
+- `exclusive:boolean`: if `true`, the event is watched with the `EPOLLEXCLUSIVE` flag when it is registered with the `ev:as_read()` or `ev:as_write()` method. (default: `false`)
 
 **Returns**
 
@@ -262,7 +270,7 @@ return `true` if the event type is one-shot event.
 
 change the event type to one-shot event.
 
-**NOTE:** the one-shot event is a event that is automatically unwatched after the event is activated.
+**NOTE:** the one-shot event is a event that is automatically unwatched after the event is activated. if the event is exclusive, it returns `EINVAL`.
 
 **Returns**
 

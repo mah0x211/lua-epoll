@@ -430,6 +430,9 @@ int poll_register_event(lua_State *L, int uv_idx, int filter, int ident, int fd)
     ev->ident  = ident;
     ev->filter = filter;
     ev->reg_evt.events |= (filter == EVFILT_WRITE) ? EPOLLOUT : EPOLLIN;
+    if (ev->exclusive && (filter == EVFILT_READ || filter == EVFILT_WRITE)) {
+        ev->reg_evt.events |= EPOLLEXCLUSIVE;
+    }
     ev->reg_evt.data.u64 = fd;
     if (watch_event(L, 1, uv_idx) != POLL_OK) {
         // restore to the unregistered state
@@ -573,7 +576,6 @@ int poll_event_as_level_lua(lua_State *L, const char *tname)
 
     // treat event as level-triggered event
     ev->reg_evt.events &= ~(EV_ONESHOT | EV_CLEAR);
-    ev->reg_evt.events |= EPOLLEXCLUSIVE;
     lua_settop(L, 1);
     return 1;
 }
@@ -600,7 +602,7 @@ int poll_event_as_edge_lua(lua_State *L, const char *tname)
 
     // treat event as edge-triggered event
     ev->reg_evt.events &= ~EV_ONESHOT;
-    ev->reg_evt.events |= (EV_CLEAR | EPOLLEXCLUSIVE);
+    ev->reg_evt.events |= EV_CLEAR;
     lua_settop(L, 1);
     return 1;
 }
@@ -616,9 +618,9 @@ int poll_event_as_oneshot_lua(lua_State *L, const char *tname)
 {
     poll_event_t *ev = luaL_checkudata(L, 1, tname);
 
-    if (ev->enabled) {
-        // event is in use
-        errno = EINPROGRESS;
+    if (ev->enabled || ev->exclusive) {
+        // event is in use, or EPOLLEXCLUSIVE cannot be used with EPOLLONESHOT
+        errno = ev->enabled ? EINPROGRESS : EINVAL;
         lua_pushnil(L);
         lua_pushstring(L, strerror(errno));
         lua_pushinteger(L, errno);
@@ -626,7 +628,7 @@ int poll_event_as_oneshot_lua(lua_State *L, const char *tname)
     }
 
     // treat event as oneshot event
-    ev->reg_evt.events &= ~(EV_CLEAR | EPOLLEXCLUSIVE);
+    ev->reg_evt.events &= ~EV_CLEAR;
     ev->reg_evt.events |= EV_ONESHOT;
     lua_settop(L, 1);
     return 1;

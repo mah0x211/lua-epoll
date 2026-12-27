@@ -74,6 +74,78 @@ function testcase.new_event()
     assert.match(ev, '^epoll%.event: ', false)
 end
 
+function testcase.new_event_exclusive()
+    -- return true if the fd is watched with the EPOLLEXCLUSIVE flag
+    local function is_exclusive(fd)
+        for epfd = 0, 1023 do
+            local f = io.open('/proc/self/fdinfo/' .. epfd)
+            if f then
+                local info = f:read('*a')
+                f:close()
+                local events = info:match('tfd:%s*' .. fd ..
+                                              '%s+events:%s*(%x+)')
+                if events then
+                    return math.floor(tonumber(events, 16) / 2 ^ 28) % 2 == 1
+                end
+            end
+        end
+        error('fd is not watched')
+    end
+    local rfd = Reader:fd()
+    local wfd = Writer:fd()
+
+    -- test that events are not exclusive by default
+    local ep = assert(epoll.new())
+    for _, method in ipairs({
+        'as_level',
+        'as_edge',
+    }) do
+        local ev = ep:new_event()
+        assert(ev[method](ev))
+        assert(ev:as_read(rfd))
+        assert.is_false(is_exclusive(rfd))
+        assert(ev:revert())
+    end
+
+    -- test that read and write events are watched exclusively
+    local ev = ep:new_event(true)
+    assert(ev:as_read(rfd))
+    assert.is_true(is_exclusive(rfd))
+    local wev = ep:new_event(true)
+    assert(wev:as_edge())
+    assert(wev:as_write(wfd))
+    assert.is_true(is_exclusive(wfd))
+    assert.is_true(wev:is_edge())
+    assert.equal(assert(ep:wait(1)), 1)
+    assert.equal(ep:consume(), wev)
+
+    -- test that the event remains exclusive after changing the trigger
+    assert(ev:unwatch())
+    assert(ev:as_edge())
+    assert(ev:as_level())
+    assert.is_true(ev:is_level())
+    assert(ev:watch())
+    assert.is_true(is_exclusive(rfd))
+
+    -- test that the event remains exclusive after reverting
+    assert(ev:revert())
+    assert(ev:as_read(rfd))
+    assert.is_true(is_exclusive(rfd))
+
+    -- test that the exclusive event cannot be a one-shot event
+    assert(ev:revert())
+    local ok, err, errnum = ev:as_oneshot()
+    assert.is_nil(ok)
+    assert.equal(err, require('errno').EINVAL.message)
+    assert.equal(errnum, require('errno').EINVAL.code)
+    assert.is_false(ev:is_oneshot())
+
+    -- test that the other types ignore the flag
+    ev = ep:new_event(true)
+    assert(ev:as_trigger())
+    assert.is_false(is_exclusive(ev:ident()))
+end
+
 function testcase.len()
     local ep = assert(epoll.new())
     local ev = ep:new_event()
