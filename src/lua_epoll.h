@@ -56,6 +56,23 @@ static inline void pushref(lua_State *L, int ref)
     lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
 }
 
+// push the function that has the metatable of tname as the first upvalue
+static inline void pushmtfunction(lua_State *L, lua_CFunction fn,
+                                  const char *tname)
+{
+    // NOTE: the metatable is created here if it is not opened yet
+    luaL_newmetatable(L, tname);
+    lua_pushcclosure(L, fn, 1);
+}
+
+// replace the metatable of the value at the top of the stack with the first
+// upvalue of the running function
+static inline void setupvaluemt(lua_State *L)
+{
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_setmetatable(L, -2);
+}
+
 #if HAVE_EPOLL_CREATE1
 # define poll_open() epoll_create1(EPOLL_CLOEXEC)
 #else

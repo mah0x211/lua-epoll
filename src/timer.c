@@ -180,8 +180,7 @@ int poll_timer_new(lua_State *L)
     }
 
     lua_settop(L, 1);
-    luaL_getmetatable(L, MODULE_MT);
-    lua_setmetatable(L, -2);
+    setupvaluemt(L);
     return 1;
 }
 
@@ -195,7 +194,6 @@ void libopen_poll_timer(lua_State *L)
     struct luaL_Reg method[] = {
         {"type",       type_lua      },
         {"renew",      renew_lua     },
-        {"revert",     revert_lua    },
         {"watch",      watch_lua     },
         {"unwatch",    unwatch_lua   },
         {"is_enabled", is_enabled_lua},
@@ -225,6 +223,9 @@ void libopen_poll_timer(lua_State *L)
         lua_pushcfunction(L, ptr->func);
         lua_setfield(L, -2, ptr->name);
     }
+    // the event becomes epoll.event when it is reverted
+    pushmtfunction(L, revert_lua, POLL_EVENT_MT);
+    lua_setfield(L, -2, "revert");
     lua_setfield(L, -2, "__index");
     lua_pop(L, 1);
 }

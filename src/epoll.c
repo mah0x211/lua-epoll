@@ -260,8 +260,7 @@ static int new_event_lua(lua_State *L)
         .occ_evt   = (event_t){0},
     };
     // set metatable
-    luaL_getmetatable(L, POLL_EVENT_MT);
-    lua_setmetatable(L, -2);
+    setupvaluemt(L);
 
     return 1;
 }
@@ -385,11 +384,10 @@ LUALIB_API int luaopen_epoll(lua_State *L)
         {NULL,         NULL        }
     };
     struct luaL_Reg method[] = {
-        {"renew",     renew_lua    },
-        {"new_event", new_event_lua},
-        {"wait",      wait_lua     },
-        {"consume",   consume_lua  },
-        {NULL,        NULL         }
+        {"renew",   renew_lua  },
+        {"wait",    wait_lua   },
+        {"consume", consume_lua},
+        {NULL,      NULL       }
     };
 
 #if HAVE_EPOLL_PWAIT2
@@ -416,6 +414,8 @@ LUALIB_API int luaopen_epoll(lua_State *L)
         lua_pushcfunction(L, ptr->func);
         lua_setfield(L, -2, ptr->name);
     }
+    pushmtfunction(L, new_event_lua, POLL_EVENT_MT);
+    lua_setfield(L, -2, "new_event");
     lua_setfield(L, -2, "__index");
     lua_pop(L, 1);
 

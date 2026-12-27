@@ -206,8 +206,7 @@ int poll_event_revert_lua(lua_State *L, const char *tname)
     ev->occ_evt   = (event_t){0};
     ev->ref_udata = unref(L, ev->ref_udata);
     lua_settop(L, 1);
-    luaL_getmetatable(L, POLL_EVENT_MT);
-    lua_setmetatable(L, -2);
+    setupvaluemt(L);
     lua_settop(L, 1);
     return 1;
 }
