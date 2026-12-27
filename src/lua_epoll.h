@@ -128,6 +128,7 @@ typedef struct poll_event_st {
     poll_t *p;
     struct poll_event_st *next; // next timer in the same bucket
     int has_udata;
+    int exclusive; // watch the read and write events with EPOLLEXCLUSIVE
     int enabled;
     int owned; // owns the pair of filter and ident in the poll instance
     int ident;

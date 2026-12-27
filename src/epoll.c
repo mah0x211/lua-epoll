@@ -290,12 +290,14 @@ static int wait_lua(lua_State *L)
 static int new_event_lua(lua_State *L)
 {
     poll_t *p        = luaL_checkudata(L, 1, POLL_MT);
+    int exclusive    = lua_toboolean(L, 2);
     poll_event_t *ev = lua_newuserdata(L, sizeof(poll_event_t));
 
     *ev = (poll_event_t){
-        .p       = p,
-        .reg_evt = (event_t){0},
-        .occ_evt = (event_t){0},
+        .p         = p,
+        .exclusive = exclusive,
+        .reg_evt   = (event_t){0},
+        .occ_evt   = (event_t){0},
     };
     // create uservalue
     lua_createtable(L, 2, 0);
