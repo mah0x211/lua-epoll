@@ -113,6 +113,29 @@ function testcase.wait()
     assert.equal(nevt, 1)
 end
 
+function testcase.wait_for_increasing_number_of_events()
+    local ep = assert(epoll.new())
+    local evs = {}
+
+    -- test that return all events even if the number of the events is increased
+    for i = 1, 70 do
+        local ev = assert(ep:new_event():as_trigger())
+        assert(ev:trigger())
+        evs[ev] = i
+
+        assert.equal(assert(ep:wait()), i)
+        local consumed = {}
+        for _ = 1, i do
+            local oev = assert(ep:consume())
+            assert.not_nil(evs[oev])
+            assert.is_nil(consumed[oev])
+            consumed[oev] = true
+            assert(oev:trigger())
+        end
+        assert.is_nil(ep:consume())
+    end
+end
+
 function testcase.wait_for_less_than_1_msec()
     local ep = assert(epoll.new())
     local ev = ep:new_event()

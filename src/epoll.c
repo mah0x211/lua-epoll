@@ -209,10 +209,15 @@ static int wait_lua(lua_State *L)
 
     // grow event list
     if (p->evsize < p->nreg) {
-        p->evlist     = lua_newuserdata(L, sizeof(event_t) * p->nreg);
+        // double the size to avoid reallocating it on each registration
+        int evsize = p->evsize ? p->evsize : 32;
+        while (evsize < p->nreg) {
+            evsize *= 2;
+        }
+        p->evlist     = lua_newuserdata(L, sizeof(event_t) * evsize);
         p->ref_evlist = unref(L, p->ref_evlist);
         p->ref_evlist = getref(L);
-        p->evsize     = p->nreg;
+        p->evsize     = evsize;
     }
 
     int nevt = wait_events(p, sec);
