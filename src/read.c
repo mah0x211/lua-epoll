@@ -74,6 +74,16 @@ static int is_eof_lua(lua_State *L)
     return poll_event_is_eof_lua(L, MODULE_MT);
 }
 
+static int is_readable_lua(lua_State *L)
+{
+    return poll_event_is_readable_lua(L, MODULE_MT);
+}
+
+static int is_writable_lua(lua_State *L)
+{
+    return poll_event_is_writable_lua(L, MODULE_MT);
+}
+
 static int is_enabled_lua(lua_State *L)
 {
     return poll_event_is_enabled_lua(L, MODULE_MT);
@@ -171,22 +181,24 @@ void libopen_poll_read(lua_State *L)
         {NULL,         NULL        }
     };
     struct luaL_Reg method[] = {
-        {"type",       type_lua      },
-        {"renew",      renew_lua     },
-        {"watch",      watch_lua     },
-        {"unwatch",    unwatch_lua   },
-        {"is_enabled", is_enabled_lua},
-        {"is_eof",     is_eof_lua    },
-        {"is_level",   is_level_lua  },
-        {"as_level",   as_level_lua  },
-        {"is_edge",    is_edge_lua   },
-        {"as_edge",    as_edge_lua   },
-        {"is_oneshot", is_oneshot_lua},
-        {"as_oneshot", as_oneshot_lua},
-        {"ident",      ident_lua     },
-        {"udata",      udata_lua     },
-        {"getinfo",    getinfo_lua   },
-        {NULL,         NULL          }
+        {"type",        type_lua       },
+        {"renew",       renew_lua      },
+        {"watch",       watch_lua      },
+        {"unwatch",     unwatch_lua    },
+        {"is_enabled",  is_enabled_lua },
+        {"is_eof",      is_eof_lua     },
+        {"is_readable", is_readable_lua},
+        {"is_writable", is_writable_lua},
+        {"is_level",    is_level_lua   },
+        {"as_level",    as_level_lua   },
+        {"is_edge",     is_edge_lua    },
+        {"as_edge",     as_edge_lua    },
+        {"is_oneshot",  is_oneshot_lua },
+        {"as_oneshot",  as_oneshot_lua },
+        {"ident",       ident_lua      },
+        {"udata",       udata_lua      },
+        {"getinfo",     getinfo_lua    },
+        {NULL,          NULL           }
     };
 
     // create metatable

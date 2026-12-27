@@ -633,6 +633,28 @@ return `true` if the event is occurred with `EPOLLHUP`, `EPOLLRDHUP` or `EPOLLER
 - `ok:boolean`: `true` if the event is occurred with `EPOLLHUP`, `EPOLLRDHUP` or `EPOLLERR` flag.
 
 
+## ok = ev:is_readable()
+
+return `true` if the last occurred event is of the read side.
+
+**NOTE:** it only indicates the side of the event, so it also returns `true` if the event is occurred with an error or `eof`. the `epoll.signal`, `epoll.timer` and `epoll.trigger` events occur on the read side.
+
+**Returns**
+
+- `ok:boolean`: `true` if the last occurred event is of the read side. `false` if it is of the write side, or if the event has not occurred yet.
+
+
+## ok = ev:is_writable()
+
+return `true` if the last occurred event is of the write side.
+
+**NOTE:** it only indicates the side of the event, so it also returns `true` if the event is occurred with an error or `eof`.
+
+**Returns**
+
+- `ok:boolean`: `true` if the last occurred event is of the write side. `false` if it is of the read side, or if the event has not occurred yet.
+
+
 ## ok = ev:is_level()
 
 return `true` if the event trigger is level trigger.
