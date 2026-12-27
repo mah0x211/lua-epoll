@@ -170,6 +170,25 @@ end
 - `epoll.timer`: timer identifier used as the identifier.
 - `epoll.trigger`: eventfd file descriptor used as the identifier.
 
+### Closing the file descriptor
+
+the file descriptor passed to the `ev:as_read()` or `ev:as_write()` method is not closed by this module. before closing it, revert all events that use it with the `ev:revert()` method.
+
+```lua
+-- rev and wev are the read and write events of the same fd
+assert(rev:revert())
+assert(wev:revert())
+-- then close the fd
+```
+
+the `ev:unwatch()` method is not enough, because it only pauses watching and the event keeps using the file descriptor. if the file descriptor is closed without reverting the events, the following problems occur.
+
+- if both read and write events are registered for the same file descriptor, one of them internally uses a duplicate of it. since the duplicate remains open, the connection is not closed and the peer is not notified.
+- the event still owns the identifier, so when a new file descriptor gets the same number, registering the same type of event for it fails with `EEXIST`.
+- if the event is watched again after the number is reused, it watches the new file descriptor.
+
+the same applies to an event that is automatically unwatched, such as a one-shot event.
+
 
 ## ok, err, errno = ev:renew( [ep] )
 
@@ -261,7 +280,7 @@ this method is change the meta-table of the `ev` to `epoll.read`.
 
 **Parameters**
 
-- `fd:number`: file descriptor.
+- `fd:number`: file descriptor. the event must be reverted before closing it. see [Closing the file descriptor](#closing-the-file-descriptor).
 - `udata:any`: user data.
 
 **Returns**
@@ -309,7 +328,7 @@ this method is change the meta-table of the `ev` to `epoll.write`.
 
 **Parameters**
 
-- `fd:number`: file descriptor.
+- `fd:number`: file descriptor. the event must be reverted before closing it. see [Closing the file descriptor](#closing-the-file-descriptor).
 - `udata:any`: user data.
 
 **Returns**
@@ -552,7 +571,7 @@ rewatch the event. if the `ep` is specified then it rewatch the event with the s
 
 revert the event to the `epoll.event` instance. if the event is enabled then it disable the event.
 
-**NOTE:** the pair of the type and identifier is released, so that it can be registered with another event.
+**NOTE:** the pair of the type and identifier is released, so that it can be registered with another event. this method must be called before closing the file descriptor used by the event. see [Closing the file descriptor](#closing-the-file-descriptor).
 
 **Returns**
 
@@ -565,7 +584,7 @@ revert the event to the `epoll.event` instance. if the event is enabled then it 
 
 watch the event.
 
-**NOTE:** if the event is already watched, then the method will return `false`.
+**NOTE:** if the event is already watched, then the method will return `false`. the file descriptor used by the event must be open.
 
 **Returns**
 
@@ -578,7 +597,7 @@ watch the event.
 
 unwatch the event.
 
-**NOTE:** if the event is enabled then it disable the event. the event still owns the pair of its type and identifier, so it can be watched again with the `ev:watch()` method. use the `ev:revert()` method to release the pair.
+**NOTE:** if the event is enabled then it disable the event. the event still owns the pair of its type and identifier, so it can be watched again with the `ev:watch()` method. use the `ev:revert()` method to release the pair, or before closing the file descriptor used by the event.
 
 **Returns**
 
