@@ -114,6 +114,7 @@ consume the occurred event.
 - if error occurred, the `udata` will be treated as the error message, and the `disabled` will be treated as error number.
 - if it is a one-shot event, the event is automatically unwatched and `disabled` is set to `true`.
 - if the event flag is set to `EPOLLHUP`, `EPOLLRDHUP` or `EPOLLERR`, the event is automatically unwatched, and the `disabled` and `eof` will be set to `true`.
+- if the event has already been handled elsewhere after the `ep:wait()` method returned, it is skipped and remains watched. for example, a signal is taken by another epoll instance in the same process, or a timer is taken by another process that shares it after forking. therefore, the number of events that can be consumed may be less than the number returned by the `ep:wait()` method.
 - the automatically unwatched event still owns its identifier. call `ev:watch()` to watch it again, or `ev:revert()` to release the identifier.
 
 **Returns**
@@ -352,6 +353,8 @@ end
 register a event that watches the signal until it becomes occurred.
 
 this method is change the meta-table of the `ev` to `epoll.signal`.
+
+**NOTE:** if multiple epoll instances in the same process watch the same signal, only one of them receives each signal.
 
 **Parameters**
 

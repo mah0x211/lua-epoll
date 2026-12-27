@@ -148,7 +148,7 @@ int poll_signal_new(lua_State *L)
     sigset_t ss;
     sigemptyset(&ss);
     sigaddset(&ss, signo);
-    int fd = signalfd(-1, &ss, SFD_CLOEXEC);
+    int fd = signalfd(-1, &ss, SFD_CLOEXEC | SFD_NONBLOCK);
     if (fd == -1) {
         lua_pushnil(L);
         lua_pushstring(L, strerror(errno));

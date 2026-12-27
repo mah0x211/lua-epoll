@@ -170,6 +170,7 @@ void poll_event_setudata(lua_State *L, int ev_idx, int udata_idx);
 #define POLL_ERROR    -1
 #define POLL_OK       0
 #define POLL_EALREADY 1
+#define POLL_EDRAINED 2
 
 int poll_watch_event(lua_State *L, int ev_idx);
 int poll_unwatch_event(lua_State *L, int ev_idx);
