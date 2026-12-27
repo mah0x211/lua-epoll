@@ -285,6 +285,7 @@ register a event that watches the file descriptor until it becomes readable.
 
 this method is change the meta-table of the `ev` to `epoll.read`.
 
+**NOTE:** when the peer stops sending, for example by closing the connection, the event occurs with `eof` and is automatically unwatched. an exclusive event does not detect it.
 
 **Parameters**
 
