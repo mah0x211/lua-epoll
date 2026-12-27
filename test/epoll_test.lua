@@ -345,6 +345,57 @@ local function reopen_reader()
     assert.equal(Reader:fd(), fd)
 end
 
+function testcase.read_event_detects_that_peer_stopped_sending()
+    for _, method in ipairs({
+        'as_level',
+        'as_edge',
+        'as_oneshot',
+    }) do
+        local sock, peer = assert(socketpair())
+        local ep = assert(epoll.new())
+        local ev = ep:new_event()
+        assert(ev[method](ev))
+        assert(ev:as_read(sock:fd()))
+        assert.is_nil(ev:getinfo('registered').eof)
+        assert.is_false(ev:is_eof())
+
+        -- test that the event is disabled when only the peer stopped sending
+        assert(peer:shutwr())
+        assert.equal(assert(ep:wait(1)), 1)
+        local oev, _, disabled, eof, err = ep:consume()
+        assert.equal(oev, ev)
+        assert.is_true(disabled)
+        assert.is_true(eof)
+        assert.is_nil(err)
+        assert.is_true(ev:is_eof())
+        assert.is_true(ev:getinfo('occurred').eof)
+        assert.is_false(ev:is_enabled())
+        assert.equal(assert(ep:wait(0.01)), 0)
+
+        -- test that the write event of the same fd is not affected
+        local wev = ep:new_event()
+        assert(wev:as_write(sock:fd()))
+        assert.equal(assert(ep:wait(1)), 1)
+        oev, _, disabled, eof = ep:consume()
+        assert.equal(oev, wev)
+        assert.is_nil(disabled)
+        assert.is_nil(eof)
+        assert.is_true(wev:is_enabled())
+    end
+end
+
+function testcase.exclusive_read_event_does_not_detect_that_peer_stopped_sending()
+    local ep = assert(epoll.new())
+    local ev = ep:new_event(true)
+    assert(ev:as_read(Reader:fd()))
+    assert(Writer:shutwr())
+    assert.equal(assert(ep:wait(1)), 1)
+    local oev, _, disabled, eof = ep:consume()
+    assert.equal(oev, ev)
+    assert.is_nil(disabled)
+    assert.is_nil(eof)
+end
+
 function testcase.unconsumed_event_is_not_delivered_to_new_event()
     local ep = assert(epoll.new())
     local ev = ep:new_event()

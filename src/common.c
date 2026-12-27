@@ -432,6 +432,10 @@ int poll_register_event(lua_State *L, int uv_idx, int filter, int ident, int fd)
     ev->reg_evt.events |= (filter == EVFILT_WRITE) ? EPOLLOUT : EPOLLIN;
     if (ev->exclusive && (filter == EVFILT_READ || filter == EVFILT_WRITE)) {
         ev->reg_evt.events |= EPOLLEXCLUSIVE;
+    } else if (filter == EVFILT_READ) {
+        // detect that the peer has stopped sending.
+        // NOTE: it cannot be used with EPOLLEXCLUSIVE
+        ev->reg_evt.events |= EPOLLRDHUP;
     }
     ev->reg_evt.data.u64 = fd;
     if (watch_event(L, 1, uv_idx) != POLL_OK) {
@@ -556,8 +560,7 @@ int poll_event_is_eof_lua(lua_State *L, const char *tname)
 int poll_event_is_level_lua(lua_State *L, const char *tname)
 {
     poll_event_t *ev = luaL_checkudata(L, 1, tname);
-    lua_pushboolean(
-        L, !(ev->reg_evt.events & ~(EPOLLIN | EPOLLOUT | EPOLLEXCLUSIVE)));
+    lua_pushboolean(L, !(ev->reg_evt.events & (EV_ONESHOT | EV_CLEAR)));
     return 1;
 }
 
@@ -694,8 +697,12 @@ int poll_event_getinfo_lua(lua_State *L, const char *tname)
     int selected     = luaL_checkoption(L, 2, NULL, opts);
 
     switch (selected) {
-    case 0:
-        return push_event(L, ev, ev->reg_evt);
+    case 0: {
+        event_t evt = ev->reg_evt;
+        // EPOLLRDHUP of the registered event does not mean that it occurred
+        evt.events &= ~EV_EOF;
+        return push_event(L, ev, evt);
+    }
     default:
         return push_event(L, ev, ev->occ_evt);
     }
