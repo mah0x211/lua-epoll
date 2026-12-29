@@ -52,15 +52,43 @@ void poll_event_getuv(lua_State *L, int ev_idx, int n)
     lua_replace(L, -2);
 }
 
-void poll_event_setudata(lua_State *L, int ev_idx, int udata_idx)
+static void set_udata(lua_State *L, int ev_idx, int udata_idx, int n)
 {
     poll_event_t *ev = lua_touserdata(L, ev_idx);
 
     lua_getuservalue(L, ev_idx);
     lua_pushvalue(L, udata_idx);
-    lua_rawseti(L, -2, EVENT_UV_UDATA);
-    ev->has_udata = !lua_isnil(L, udata_idx);
+    lua_rawseti(L, -2, n);
+    if (lua_isnil(L, udata_idx)) {
+        ev->has_udata &= ~(1 << n);
+    } else {
+        ev->has_udata |= 1 << n;
+    }
     lua_pop(L, 1);
+}
+
+void poll_event_setudata(lua_State *L, int ev_idx, int udata_idx)
+{
+    set_udata(L, ev_idx, udata_idx, EVENT_UV_UDATA);
+}
+
+void poll_event_setwrudata(lua_State *L, int ev_idx, int udata_idx)
+{
+    set_udata(L, ev_idx, udata_idx, EVENT_UV_WRUDATA);
+}
+
+// push the user data of the side on which the event last occurred
+void poll_event_pushudata(lua_State *L, poll_event_t *ev, int ev_idx)
+{
+    int n = (ev->filter == EVFILT_RDWR && ev->occ_side == EVFILT_WRITE) ?
+                EVENT_UV_WRUDATA :
+                EVENT_UV_UDATA;
+
+    if (ev->has_udata & (1 << n)) {
+        poll_event_getuv(L, ev_idx, n);
+    } else {
+        lua_pushnil(L);
+    }
 }
 
 // uv_idx is the index of the uservalue of the poll instance
@@ -124,6 +152,7 @@ static void reserve_ident(lua_State *L, poll_t *p, int uv_idx, int filter,
     switch (filter) {
     case EVFILT_READ:
     case EVFILT_WRITE:
+    case EVFILT_RDWR:
         grow_slots(L, p, uv_idx, ident);
         break;
     case EVFILT_TIMER:
@@ -137,6 +166,7 @@ int poll_is_owned(poll_t *p, int filter, int ident)
     switch (filter) {
     case EVFILT_READ:
     case EVFILT_WRITE:
+    case EVFILT_RDWR:
         return ident >= 0 && ident < p->nslot &&
                (p->slots[ident].owned & filter);
     case EVFILT_SIGNAL:
@@ -163,6 +193,7 @@ static void own_ident(poll_event_t *ev)
     switch (ev->filter) {
     case EVFILT_READ:
     case EVFILT_WRITE:
+    case EVFILT_RDWR:
         p->slots[ev->ident].owned |= ev->filter;
         break;
     case EVFILT_SIGNAL:
@@ -190,6 +221,7 @@ static void disown_ident(poll_event_t *ev)
     switch (ev->filter) {
     case EVFILT_READ:
     case EVFILT_WRITE:
+    case EVFILT_RDWR:
         p->slots[ev->ident].owned &= ~ev->filter;
         break;
     case EVFILT_SIGNAL:
@@ -215,6 +247,7 @@ static void evset_del(lua_State *L, poll_event_t *ev, int uv_idx)
     ev->enabled         = 0;
     ev->p->slots[fd].ev = NULL;
     ev->p->nreg--;
+    ev->p->nrdwr -= ev->filter == EVFILT_RDWR;
     lua_pushnil(L);
     lua_rawseti(L, uv_idx, fd);
 }
@@ -337,13 +370,17 @@ int poll_event_revert_lua(lua_State *L, const char *tname)
 
     disown_ident(ev);
     event_closefd(ev);
-    ev->filter  = 0;
-    ev->reg_evt = (event_t){0};
-    ev->occ_evt = (event_t){0};
+    ev->filter   = 0;
+    ev->occ_side = 0;
+    ev->reg_evt  = (event_t){0};
+    ev->occ_evt  = (event_t){0};
     if (ev->has_udata) {
         lua_settop(L, 1);
         lua_pushnil(L);
         poll_event_setudata(L, 1, 2);
+        if (ev->has_udata) {
+            poll_event_setwrudata(L, 1, 2);
+        }
     }
     lua_settop(L, 1);
     setupvaluemt(L);
@@ -373,6 +410,19 @@ static int reserve_fd(lua_State *L, poll_t *p, int uv_idx, int fd)
     return POLL_OK;
 }
 
+// call epoll_ctl with the registered event
+static int ctl_event(poll_event_t *ev, int op)
+{
+    event_t evt = ev->reg_evt;
+
+    if (ev->filter == EVFILT_RDWR) {
+        // EPOLLONESHOT disables both sides when either of them occurs, so that
+        // the occurred side is unwatched when it is consumed instead
+        evt.events &= ~EV_ONESHOT;
+    }
+    return epoll_ctl(ev->p->fd, op, EVENTFD(evt.data), &evt);
+}
+
 static int watch_event(lua_State *L, int ev_idx, int uv_idx)
 {
     poll_event_t *ev = lua_touserdata(L, ev_idx);
@@ -396,12 +446,13 @@ static int watch_event(lua_State *L, int ev_idx, int uv_idx)
     ev->enabled     = 1;
     p->slots[fd].ev = ev;
     p->nreg++;
+    p->nrdwr += ev->filter == EVFILT_RDWR;
 
     // register event with a new identifier, because the events of the previous
     // registrations of the same fd number may still remain in the event list
     p->regid += REGID_INCR;
     ev->reg_evt.data.u64 = p->regid + (uint32_t)fd;
-    if (epoll_ctl(p->fd, EPOLL_CTL_ADD, fd, &ev->reg_evt) == -1) {
+    if (ctl_event(ev, EPOLL_CTL_ADD) == -1) {
         evset_del(L, ev, uv_idx);
         return POLL_ERROR;
     }
@@ -417,6 +468,15 @@ int poll_watch_event(lua_State *L, int ev_idx)
     return rc;
 }
 
+// events to watch the sides of EVFILT_RDWR.
+// NOTE: EPOLLRDHUP must be removed together with EPOLLIN, otherwise it is
+// reported repeatedly after the peer has stopped sending
+static uint32_t side_events(int sides)
+{
+    return ((sides & EVFILT_READ) ? EPOLLIN | EPOLLRDHUP : 0) |
+           ((sides & EVFILT_WRITE) ? EPOLLOUT : 0);
+}
+
 int poll_register_event(lua_State *L, int uv_idx, int filter, int ident, int fd)
 {
     poll_event_t *ev = lua_touserdata(L, 1);
@@ -430,7 +490,10 @@ int poll_register_event(lua_State *L, int uv_idx, int filter, int ident, int fd)
     ev->ident  = ident;
     ev->filter = filter;
     ev->reg_evt.events |= (filter == EVFILT_WRITE) ? EPOLLOUT : EPOLLIN;
-    if (ev->exclusive && (filter == EVFILT_READ || filter == EVFILT_WRITE)) {
+    if (filter == EVFILT_RDWR) {
+        ev->reg_evt.events |= side_events(EVFILT_RDWR);
+    } else if (ev->exclusive &&
+               (filter == EVFILT_READ || filter == EVFILT_WRITE)) {
         ev->reg_evt.events |= EPOLLEXCLUSIVE;
     } else if (filter == EVFILT_READ) {
         // detect that the peer has stopped sending.
@@ -495,18 +558,79 @@ int poll_unwatch_event_at(lua_State *L, poll_event_t *ev, int uv_idx)
     return POLL_OK;
 }
 
-int poll_event_watch_lua(lua_State *L, const char *tname)
+int poll_watch_sides(lua_State *L, int ev_idx, int sides)
 {
-    luaL_checkudata(L, 1, tname);
+    poll_event_t *ev = lua_touserdata(L, ev_idx);
+    event_t reg_evt  = ev->reg_evt;
 
-    switch (poll_watch_event(L, 1)) {
+    if (!ev->enabled) {
+        ev->reg_evt.events &= ~side_events(EVFILT_RDWR);
+        ev->reg_evt.events |= side_events(sides);
+        return poll_watch_event(L, ev_idx);
+    }
+
+    ev->reg_evt.events |= side_events(sides);
+    if (ev->reg_evt.events == reg_evt.events) {
+        // already watched
+        return POLL_EALREADY;
+    }
+    // use a new identifier to discard the events that occurred before the side
+    // is watched. EPOLL_CTL_MOD reports the events that are still active again
+    ev->p->regid += REGID_INCR;
+    ev->reg_evt.data.u64 = ev->p->regid + (uint32_t)ev->ident;
+    if (ctl_event(ev, EPOLL_CTL_MOD) == -1) {
+        ev->reg_evt = reg_evt;
+        return POLL_ERROR;
+    }
+    return POLL_OK;
+}
+
+int poll_unwatch_sides(lua_State *L, int ev_idx, int sides)
+{
+    poll_event_t *ev = lua_touserdata(L, ev_idx);
+
+    if (!ev->enabled) {
+        // not watched
+        return POLL_EALREADY;
+    }
+    poll_event_getuv(L, ev_idx, EVENT_UV_POLL);
+    int rc = poll_unwatch_sides_at(L, ev, lua_gettop(L), sides);
+    lua_pop(L, 1);
+    return rc;
+}
+
+int poll_unwatch_sides_at(lua_State *L, poll_event_t *ev, int uv_idx, int sides)
+{
+    event_t reg_evt = ev->reg_evt;
+
+    ev->reg_evt.events &= ~side_events(sides);
+    if (ev->reg_evt.events == reg_evt.events) {
+        // not watched
+        return POLL_EALREADY;
+    } else if (!(ev->reg_evt.events & side_events(EVFILT_RDWR))) {
+        // NOTE: EPOLLHUP and EPOLLERR are reported even if no side is watched,
+        // so that the event must be removed
+        ev->reg_evt = reg_evt;
+        return poll_unwatch_event_at(L, ev, uv_idx);
+    } else if (ctl_event(ev, EPOLL_CTL_MOD) == -1 && errno != EBADF &&
+               errno != ENOENT) {
+        ev->reg_evt = reg_evt;
+        return POLL_ERROR;
+    }
+    return POLL_OK;
+}
+
+// push the result of watching or unwatching the event
+int poll_event_watch_result(lua_State *L, int rc)
+{
+    switch (rc) {
     case POLL_OK:
         // success
         lua_pushboolean(L, 1);
         return 1;
 
     case POLL_EALREADY:
-        // already watched
+        // already watched or unwatched
         lua_pushboolean(L, 0);
         return 1;
 
@@ -519,28 +643,16 @@ int poll_event_watch_lua(lua_State *L, const char *tname)
     }
 }
 
+int poll_event_watch_lua(lua_State *L, const char *tname)
+{
+    luaL_checkudata(L, 1, tname);
+    return poll_event_watch_result(L, poll_watch_event(L, 1));
+}
+
 int poll_event_unwatch_lua(lua_State *L, const char *tname)
 {
     luaL_checkudata(L, 1, tname);
-
-    switch (poll_unwatch_event(L, 1)) {
-    case POLL_OK:
-        // success
-        lua_pushboolean(L, 1);
-        return 1;
-
-    case POLL_EALREADY:
-        // already unwatched
-        lua_pushboolean(L, 0);
-        return 1;
-
-    default:
-        // got error
-        lua_pushboolean(L, 0);
-        lua_pushstring(L, strerror(errno));
-        lua_pushinteger(L, errno);
-        return 3;
-    }
+    return poll_event_watch_result(L, poll_unwatch_event(L, 1));
 }
 
 int poll_event_is_enabled_lua(lua_State *L, const char *tname)
@@ -560,15 +672,14 @@ int poll_event_is_eof_lua(lua_State *L, const char *tname)
 int poll_event_is_readable_lua(lua_State *L, const char *tname)
 {
     poll_event_t *ev = luaL_checkudata(L, 1, tname);
-    // NOTE: the signal, timer and trigger events occur on the read side
-    lua_pushboolean(L, ev->occ_evt.events && ev->filter != EVFILT_WRITE);
+    lua_pushboolean(L, ev->occ_side == EVFILT_READ);
     return 1;
 }
 
 int poll_event_is_writable_lua(lua_State *L, const char *tname)
 {
     poll_event_t *ev = luaL_checkudata(L, 1, tname);
-    lua_pushboolean(L, ev->occ_evt.events && ev->filter == EVFILT_WRITE);
+    lua_pushboolean(L, ev->occ_side == EVFILT_WRITE);
     return 1;
 }
 
@@ -673,6 +784,8 @@ int poll_event_udata_lua(lua_State *L, const char *tname)
     return 1;
 }
 
+// evt is the registered or occurred event, and its user data must be placed at
+// the top of the stack
 static int push_event(lua_State *L, poll_event_t *ev, event_t evt)
 {
     int edge    = evt.events & EV_CLEAR;
@@ -681,7 +794,7 @@ static int push_event(lua_State *L, poll_event_t *ev, event_t evt)
 
     // push event
     lua_createtable(L, 0, 5);
-    poll_event_getuv(L, 1, EVENT_UV_UDATA);
+    lua_insert(L, -2);
     lua_setfield(L, -2, "udata");
     lua_pushinteger(L, ev->ident);
     lua_setfield(L, -2, "ident");
@@ -716,9 +829,11 @@ int poll_event_getinfo_lua(lua_State *L, const char *tname)
         event_t evt = ev->reg_evt;
         // EPOLLRDHUP of the registered event does not mean that it occurred
         evt.events &= ~EV_EOF;
+        poll_event_getuv(L, 1, EVENT_UV_UDATA);
         return push_event(L, ev, evt);
     }
     default:
+        poll_event_pushudata(L, ev, 1);
         return push_event(L, ev, ev->occ_evt);
     }
 }

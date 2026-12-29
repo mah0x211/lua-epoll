@@ -64,9 +64,10 @@ static inline void setupvaluemt(lua_State *L)
 
 #define EVFILT_READ    0x1
 #define EVFILT_WRITE   0x2
-#define EVFILT_SIGNAL  0x3
-#define EVFILT_TIMER   0x4
-#define EVFILT_TRIGGER 0x5
+#define EVFILT_RDWR    (EVFILT_READ | EVFILT_WRITE)
+#define EVFILT_SIGNAL  0x4
+#define EVFILT_TIMER   0x5
+#define EVFILT_TRIGGER 0x6
 
 // lua values and memory blocks are kept in the uservalue tables, so that the
 // poll instance and its events are collected together even if they refer to
@@ -75,15 +76,16 @@ static inline void setupvaluemt(lua_State *L)
 //
 // uservalue of the poll instance: the watched events are placed at the index of
 // their fd, and the following values are placed at the negative indexes
-#define POLL_UV_EVLIST (-1) // memory block of poll_t.evlist
-#define POLL_UV_SLOTS  (-2) // memory block of poll_t.slots
-#define POLL_UV_TIMERS (-3) // memory block of poll_t.timers
-#define POLL_UV_SELF   (-4) // poll instance
+#define POLL_UV_EVLIST   (-1) // memory block of poll_t.evlist
+#define POLL_UV_SLOTS    (-2) // memory block of poll_t.slots
+#define POLL_UV_TIMERS   (-3) // memory block of poll_t.timers
+#define POLL_UV_SELF     (-4) // poll instance
 // uservalue of the event: it refers to the uservalue of the poll instance
 // instead of the poll instance, because that is what is needed to watch the
 // event. POLL_UV_SELF keeps the poll instance as long as the event is alive
-#define EVENT_UV_POLL  1 // uservalue of the poll instance
-#define EVENT_UV_UDATA 2 // user data
+#define EVENT_UV_POLL    1 // uservalue of the poll instance
+#define EVENT_UV_UDATA   2 // user data
+#define EVENT_UV_WRUDATA 3 // user data of the write side of EVFILT_RDWR
 
 #define EV_CLEAR   EPOLLET
 #define EV_ONESHOT EPOLLONESHOT
@@ -117,11 +119,13 @@ typedef struct {
     struct poll_event_st **timers; // hash table of the events owning a timer
     sigset_t signals;              // signals owned by the events
     int nreg;
+    int nrdwr; // number of EVFILT_RDWR events in nreg
     int nevt;
     int cur;
     int evsize;
     uint64_t regid; // identifier of the last registration (upper 32 bits)
     event_t *evlist;
+    event_t rest; // write side of the consumed event. events is 0 if empty
 } poll_t;
 
 typedef struct poll_event_st {
@@ -133,6 +137,7 @@ typedef struct poll_event_st {
     int owned; // owns the pair of filter and ident in the poll instance
     int ident;
     int filter;
+    int occ_side;    // side of occ_evt: EVFILT_READ, EVFILT_WRITE or 0
     event_t reg_evt; // registered event
     event_t occ_evt; // occurred event
 } poll_event_t;
@@ -141,6 +146,7 @@ typedef struct poll_event_st {
 #define POLL_EVENT_MT   "epoll.event"
 #define POLL_READ_MT    "epoll.read"
 #define POLL_WRITE_MT   "epoll.write"
+#define POLL_RDWR_MT    "epoll.rdwr"
 #define POLL_SIGNAL_MT  "epoll.signal"
 #define POLL_TIMER_MT   "epoll.timer"
 #define POLL_TRIGGER_MT "epoll.trigger"
@@ -148,12 +154,14 @@ typedef struct poll_event_st {
 void libopen_poll_event(lua_State *L);
 void libopen_poll_read(lua_State *L);
 void libopen_poll_write(lua_State *L);
+void libopen_poll_rdwr(lua_State *L);
 void libopen_poll_signal(lua_State *L);
 void libopen_poll_timer(lua_State *L);
 void libopen_poll_trigger(lua_State *L);
 
 int poll_raed_new(lua_State *L);
 int poll_write_new(lua_State *L);
+int poll_rdwr_new(lua_State *L);
 int poll_signal_new(lua_State *L);
 int poll_timer_new(lua_State *L);
 int poll_trigger_new(lua_State *L);
@@ -167,6 +175,8 @@ void poll_event_getuv(lua_State *L, int ev_idx, int n);
 int poll_is_owned(poll_t *p, int filter, int ident);
 poll_event_t *poll_evset_get(poll_t *p, event_t *evt);
 void poll_event_setudata(lua_State *L, int ev_idx, int udata_idx);
+void poll_event_setwrudata(lua_State *L, int ev_idx, int udata_idx);
+void poll_event_pushudata(lua_State *L, poll_event_t *ev, int ev_idx);
 
 #define POLL_ERROR    -1
 #define POLL_OK       0
@@ -176,9 +186,14 @@ void poll_event_setudata(lua_State *L, int ev_idx, int udata_idx);
 int poll_watch_event(lua_State *L, int ev_idx);
 int poll_unwatch_event(lua_State *L, int ev_idx);
 int poll_unwatch_event_at(lua_State *L, poll_event_t *ev, int uv_idx);
+int poll_watch_sides(lua_State *L, int ev_idx, int sides);
+int poll_unwatch_sides(lua_State *L, int ev_idx, int sides);
+int poll_unwatch_sides_at(lua_State *L, poll_event_t *ev, int uv_idx,
+                          int sides);
 int poll_register_event(lua_State *L, int uv_idx, int filter, int ident,
                         int fd);
 
+int poll_event_watch_result(lua_State *L, int rc);
 int poll_event_watch_lua(lua_State *L, const char *tname);
 int poll_event_unwatch_lua(lua_State *L, const char *tname);
 
