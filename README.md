@@ -91,7 +91,7 @@ wait for events. it consumes all remaining events before waiting for new events.
 
 **Returns**
 
-- `n:number?`: the number of events, or `nil` if error occurred.
+- `n:number?`: the number of events, or `nil` if error occurred. an `epoll.rdwr` event that occurred on both the read and write sides is counted as two events.
 - `err:string`: error string.
 - `errno:number`: error number.
 
@@ -123,6 +123,7 @@ consume the occurred event.
 - if it is a one-shot event, the event is automatically unwatched and `disabled` is set to `true`.
 - if the event flag is set to `EPOLLHUP`, `EPOLLRDHUP` or `EPOLLERR`, the event is automatically unwatched, and the `disabled` and `eof` will be set to `true`.
 - if the event has already been handled elsewhere after the `ep:wait()` method returned, it is skipped and remains watched. for example, a signal is taken by another epoll instance in the same process, or a timer is taken by another process that shares it after forking. therefore, the number of events that can be consumed may be less than the number returned by the `ep:wait()` method.
+- if an `epoll.rdwr` event occurred on both sides, the read side is consumed first and the write side is consumed by the next call. the `udata`, `disabled` and `eof` are of the consumed side, and only that side is automatically unwatched. use the `ev:is_readable()` or `ev:is_writable()` method to get the consumed side.
 - the automatically unwatched event still owns its identifier. call `ev:watch()` to watch it again, or `ev:revert()` to release the identifier.
 
 **Returns**
@@ -166,6 +167,7 @@ end
 
 - Read event: it watches the file descriptor until it becomes readable.
 - Write event: it watches the file descriptor until it becomes writable.
+- Read/Write event: it watches the file descriptor until it becomes readable or writable, with a single registration.
 - Signal event: it watches the signal until it becomes occurred.
 - Timer event: it watches the timer until it becomes expired.
 - Trigger event: it fires a user-controlled wakeup on demand.
@@ -174,13 +176,14 @@ end
 
 - `epoll.read`: file descriptor used as the identifier.
 - `epoll.write`: file descriptor used as the identifier.
+- `epoll.rdwr`: file descriptor used as the identifier. it owns the identifier of both `epoll.read` and `epoll.write`.
 - `epoll.signal`: signal number used as the identifier.
 - `epoll.timer`: timer identifier used as the identifier.
 - `epoll.trigger`: eventfd file descriptor used as the identifier.
 
 ### Closing the file descriptor
 
-the file descriptor passed to the `ev:as_read()` or `ev:as_write()` method is not closed by this module. before closing it, revert all events that use it with the `ev:revert()` method.
+the file descriptor passed to the `ev:as_read()`, `ev:as_write()` or `ev:as_rdwr()` method is not closed by this module. before closing it, revert all events that use it with the `ev:revert()` method.
 
 ```lua
 -- rev and wev are the read and write events of the same fd
@@ -376,6 +379,75 @@ while true do
 end
 ```
 
+
+## ev, err, errno = ev:as_rdwr( fd [, rdudata [, wrudata]] )
+
+register a event that watches the file descriptor until it becomes readable or writable.
+
+this method is change the meta-table of the `ev` to `epoll.rdwr`.
+
+unlike registering both `ev:as_read()` and `ev:as_write()` for the same file descriptor, it uses a single registration without duplicating the file descriptor. on the other hand, the trigger is common to both sides. if you want to use a different trigger for each side, register them separately.
+
+both sides are watched after the registration. use `ev:watch( side )` and `ev:unwatch( side )` to watch only the side you need.
+
+**NOTE:**
+
+- while the write side is watched and the file descriptor is writable, the write side of a level-triggered event always occurs. an edge-triggered event also occurs on the write side each time data is received. unwatch the write side while there is nothing to write.
+- when the peer stops sending, the read side occurs with `eof` and only the read side is automatically unwatched. if the event flag is set to `EPOLLHUP` or `EPOLLERR`, each watched side occurs with `eof`.
+- if it is a one-shot event, only the consumed side is automatically unwatched.
+- if the event is exclusive, it returns `EINVAL`.
+
+**Parameters**
+
+- `fd:number`: file descriptor. the event must be reverted before closing it. see [Closing the file descriptor](#closing-the-file-descriptor).
+- `rdudata:any`: user data of the read side.
+- `wrudata:any`: user data of the write side. (default: `rdudata`)
+
+**Returns**
+
+- `ev:epoll.rdwr?`: `epoll.rdwr` instance that is changed the meta-table of the `ev`, or `nil` if error occurred.
+- `err:string`: error string.
+- `errno:number`: error number.
+
+**Example**
+
+```lua
+local epoll = require('epoll')
+local ep = assert(epoll.new())
+
+-- register a new event for the connected socket descriptor
+local ev = assert(ep:new_event())
+assert(ev:as_rdwr(sockfd, 'socket is readable', 'socket is writable'))
+-- watch only the read side until the send buffer becomes full
+assert(ev:unwatch('write'))
+
+-- watch the write side when the send operation returns EAGAIN
+assert(ev:watch('write'))
+
+-- wait until the socket is readable or writable
+local n, err, errno = ep:wait()
+if err then
+    print(err, errno)
+    return
+end
+print('n:', n)
+
+-- consume the event
+while true do
+    local occurred, udata, disabled, eof, err, errno = ep:consume()
+    if err then
+        print('error:', err, errno)
+    elseif not occurred then
+        break
+    end
+    print('event occurred:', occurred, udata)
+    if occurred:is_writable() and not disabled then
+        assert(occurred:unwatch('write'))
+    end
+end
+```
+
+
 ## ev, err, errno = ev:as_signal( signo [, udata] )
 
 register a event that watches the signal until it becomes occurred.
@@ -542,7 +614,7 @@ fire the trigger event to wake up a waiting `ep:wait()` call.
 
 ## Common Methods
 
-the following methods are common methods of the `epoll.read`, `epoll.write`, `epoll.signal`, `epoll.timer` and `epoll.trigger` instances.
+the following methods are common methods of the `epoll.read`, `epoll.write`, `epoll.rdwr`, `epoll.signal`, `epoll.timer` and `epoll.trigger` instances.
 
 ## t = ev:type()
 
@@ -554,6 +626,7 @@ return the event type.
   - `event`: type of the `epoll.event` instance.
   - `read`: type of the `epoll.read` instance.
   - `write`: type of the `epoll.write` instance.
+  - `rdwr`: type of the `epoll.rdwr` instance.
   - `signal`: type of the `epoll.signal` instance.
   - `timer`: type of the `epoll.timer` instance.
   - `trigger`: type of the `epoll.trigger` instance.
@@ -589,11 +662,15 @@ revert the event to the `epoll.event` instance. if the event is enabled then it 
 - `errno:number`: error number.
 
 
-## ok, err, errno = ev:watch()
+## ok, err, errno = ev:watch( [side] )
 
 watch the event.
 
 **NOTE:** if the event is already watched, then the method will return `false`. the file descriptor used by the event must be open.
+
+**Parameters**
+
+- `side:string`: side of the `epoll.rdwr` event to watch, `read` or `write`. if it is not specified, both sides are watched. the other events ignore it.
 
 **Returns**
 
@@ -602,11 +679,15 @@ watch the event.
 - `errno:number`: error number.
 
 
-## ok, err, errno = ev:unwatch()
+## ok, err, errno = ev:unwatch( [side] )
 
 unwatch the event.
 
 **NOTE:** if the event is enabled then it disable the event. the event still owns the pair of its type and identifier, so it can be watched again with the `ev:watch()` method. use the `ev:revert()` method to release the pair, or before closing the file descriptor used by the event.
+
+**Parameters**
+
+- `side:string`: side of the `epoll.rdwr` event to unwatch, `read` or `write`. if it is not specified, both sides are unwatched. the other events ignore it.
 
 **Returns**
 
@@ -621,7 +702,7 @@ return `true` if the event is enabled (watching).
 
 **Returns**
 
-- `ok:boolean`: `true` if the event is enabled (watching).
+- `ok:boolean`: `true` if the event is enabled (watching). the `epoll.rdwr` event is enabled while at least one side is watched.
 
 
 ## ok = ev:is_eof()
@@ -730,15 +811,21 @@ return the identifier of the event.
 - `ident:number`: identifier of the event.
 
 
-## udata = ev:udata( [udata] )
+## udata, wrudata = ev:udata( [udata [, side]] )
 
 set or return the user data of the event. 
 
 if the `udata` is specified then it set the user data of the event and return the previous user data.
 
+**Parameters**
+
+- `udata:any`: user data. if it is `nil`, the user data is removed.
+- `side:string`: side of the `epoll.rdwr` event to set the user data, `read` or `write`. if it is not specified, the user data of both sides are set. the other events ignore it.
+
 **Returns**
 
-- `udata:any`: user data of the event.
+- `udata:any`: user data of the event. if the `side` is specified, it is the user data of that side.
+- `wrudata:any`: user data of the write side. it is returned only by the `epoll.rdwr` event if the `side` is not specified.
 
 
 ## info = ev:getinfo( event )
@@ -755,7 +842,7 @@ get the information of the specified event.
 
 - `info:table`: information of the event.
   - `ident:number`: identifier of the event.
-  - `udata:any`: user data of the event.
+  - `udata:any`: user data of the event. for the `epoll.rdwr` event, it is the user data of the occurred side if `occurred` is specified, otherwise the user data of the read side.
   - `edge:boolean`: `true` if the event trigger is edge trigger.
   - `oneshot:boolean`: `true` if the event type is one-shot event.
   - `eof:boolean`: `true` if the event was closed or errored (`EPOLLHUP`, `EPOLLRDHUP` or `EPOLLERR`). only present when set.

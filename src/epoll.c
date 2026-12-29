@@ -51,11 +51,20 @@ static int drain_event(poll_event_t *ev)
     return POLL_OK;
 }
 
+// unwatch the side on which the event occurred
+static int unwatch_occurred(lua_State *L, poll_event_t *ev, int uv_idx)
+{
+    if (ev->filter == EVFILT_RDWR) {
+        return poll_unwatch_sides_at(L, ev, uv_idx, ev->occ_side);
+    }
+    return poll_unwatch_event_at(L, ev, uv_idx);
+}
+
 static int check_event_status(lua_State *L, poll_event_t *ev, int uv_idx)
 {
     if (ev->occ_evt.events & (EV_EOF | EV_ERROR)) {
         // event should be disabled when error occurred or EV_EOF is set
-        if (poll_unwatch_event_at(L, ev, uv_idx) == POLL_ERROR) {
+        if (unwatch_occurred(L, ev, uv_idx) == POLL_ERROR) {
             return POLL_ERROR;
         }
         return EV_EOF;
@@ -73,7 +82,7 @@ static int check_event_status(lua_State *L, poll_event_t *ev, int uv_idx)
 
         // oneshot event should be disabled
         int errnum = errno;
-        if (poll_unwatch_event_at(L, ev, uv_idx) == POLL_ERROR) {
+        if (unwatch_occurred(L, ev, uv_idx) == POLL_ERROR) {
             return POLL_ERROR;
         }
         errno = errnum;
@@ -86,40 +95,91 @@ static int check_event_status(lua_State *L, poll_event_t *ev, int uv_idx)
     return rc;
 }
 
+// return the watched sides on which the EVFILT_RDWR event occurred
+static int occurred_sides(poll_event_t *ev, uint32_t events)
+{
+    int sides = 0;
+
+    // EPOLLHUP and EPOLLERR occur on both sides
+    if ((ev->reg_evt.events & EPOLLIN) &&
+        (events & (EPOLLIN | EV_EOF | EV_ERROR))) {
+        sides |= EVFILT_READ;
+    }
+    if ((ev->reg_evt.events & EPOLLOUT) &&
+        (events & (EPOLLOUT | EPOLLHUP | EV_ERROR))) {
+        sides |= EVFILT_WRITE;
+    }
+    return sides;
+}
+
+// take out the next event that is still watched. the event that occurred on
+// both sides is divided into the read side and the write side
+static inline poll_event_t *next_event(poll_t *p)
+{
+    while (1) {
+        event_t evt = {0};
+        int sides   = EVFILT_RDWR;
+
+        if (p->rest.events) {
+            // the read side has already been taken out
+            evt            = p->rest;
+            p->rest.events = 0;
+            sides          = EVFILT_WRITE;
+        } else if (p->cur < p->nevt) {
+            evt = p->evlist[p->cur++];
+        } else {
+            // free event list if all events are consumed
+            p->cur  = 0;
+            p->nevt = 0;
+            return NULL;
+        }
+
+        poll_event_t *ev = poll_evset_get(p, &evt);
+        if (!ev) {
+            // event is already unwatched
+            continue;
+        }
+
+        if (ev->filter != EVFILT_RDWR) {
+            sides = (ev->filter == EVFILT_WRITE) ? EVFILT_WRITE : EVFILT_READ;
+        } else {
+            sides &= occurred_sides(ev, evt.events);
+            if (!sides) {
+                // the occurred side is already unwatched
+                continue;
+            } else if (sides == EVFILT_RDWR) {
+                p->rest = evt;
+                sides   = EVFILT_READ;
+            }
+            // remove the flags of the opposite side
+            evt.events &= (sides == EVFILT_READ) ?
+                              ~(uint32_t)EPOLLOUT :
+                              ~(uint32_t)(EPOLLIN | EPOLLRDHUP);
+        }
+        ev->occ_evt  = evt;
+        ev->occ_side = sides;
+        return ev;
+    }
+}
+
 static int consume_lua(lua_State *L)
 {
-    poll_t *p   = luaL_checkudata(L, 1, POLL_MT);
-    event_t evt = {0};
+    poll_t *p        = luaL_checkudata(L, 1, POLL_MT);
+    poll_event_t *ev = NULL;
 
 RECONSUME:
     lua_settop(L, 1);
 
-    if (p->nevt == 0) {
+    ev = next_event(p);
+    if (!ev) {
         lua_pushnil(L);
         return 1;
     }
 
-    evt = p->evlist[p->cur++];
-    if (p->cur >= p->nevt) {
-        // free event list if all events are consumed
-        p->nevt = 0;
-    }
-
-    poll_event_t *ev = poll_evset_get(p, &evt);
-    if (!ev) {
-        // event is already unwatched
-        goto RECONSUME;
-    }
-    ev->occ_evt = evt;
-
     // push the event and udata: [ep, ep_uv, ev, udata]
     lua_getuservalue(L, 1);
-    lua_rawgeti(L, 2, EVENTFD(evt.data));
-    if (ev->has_udata) {
-        poll_event_getuv(L, 3, EVENT_UV_UDATA);
-    } else {
-        lua_pushnil(L);
-    }
+    lua_rawgeti(L, 2, EVENTFD(ev->occ_evt.data));
+    poll_event_pushudata(L, ev, 3);
 
     // check event status
     switch (check_event_status(L, ev, 2)) {
@@ -151,19 +211,12 @@ static int cleanup_unconsumed_events(lua_State *L, int poll_idx)
 {
     poll_t *p = lua_touserdata(L, poll_idx);
 
-    if (p->cur < p->nevt) {
+    if (p->rest.events || p->cur < p->nevt) {
         lua_getuservalue(L, poll_idx);
-        int uv_idx = lua_gettop(L);
+        int uv_idx       = lua_gettop(L);
+        poll_event_t *ev = NULL;
 
-        while (p->cur < p->nevt) {
-            event_t evt      = p->evlist[p->cur++];
-            poll_event_t *ev = poll_evset_get(p, &evt);
-
-            if (!ev) {
-                // event is already unwatched
-                continue;
-            }
-            ev->occ_evt = evt;
+        while ((ev = next_event(p))) {
             if (check_event_status(L, ev, uv_idx) == POLL_ERROR) {
                 lua_pop(L, 1);
                 return POLL_ERROR;
@@ -171,8 +224,6 @@ static int cleanup_unconsumed_events(lua_State *L, int poll_idx)
         }
         lua_pop(L, 1);
     }
-    p->cur  = 0;
-    p->nevt = 0;
 
     return POLL_OK;
 }
@@ -264,7 +315,18 @@ static int wait_lua(lua_State *L)
 
     // return number of event
     if (nevt != -1) {
+        p->cur  = 0;
         p->nevt = nevt;
+        if (p->nrdwr) {
+            // the event that occurred on both sides is consumed twice
+            for (int i = 0; i < p->nevt; i++) {
+                poll_event_t *ev = poll_evset_get(p, &p->evlist[i]);
+                if (ev && ev->filter == EVFILT_RDWR &&
+                    occurred_sides(ev, p->evlist[i].events) == EVFILT_RDWR) {
+                    nevt++;
+                }
+            }
+        }
         lua_pushinteger(L, nevt);
         return 1;
     }
@@ -432,6 +494,7 @@ LUALIB_API int luaopen_epoll(lua_State *L)
     libopen_poll_event(L);
     libopen_poll_read(L);
     libopen_poll_write(L);
+    libopen_poll_rdwr(L);
     libopen_poll_signal(L);
     libopen_poll_timer(L);
     libopen_poll_trigger(L);

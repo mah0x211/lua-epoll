@@ -112,6 +112,8 @@ void libopen_poll_event(lua_State *L)
     lua_setfield(L, -2, "as_read");
     pushmtfunction(L, poll_write_new, POLL_WRITE_MT);
     lua_setfield(L, -2, "as_write");
+    pushmtfunction(L, poll_rdwr_new, POLL_RDWR_MT);
+    lua_setfield(L, -2, "as_rdwr");
     pushmtfunction(L, poll_signal_new, POLL_SIGNAL_MT);
     lua_setfield(L, -2, "as_signal");
     pushmtfunction(L, poll_timer_new, POLL_TIMER_MT);
